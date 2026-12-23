@@ -1,0 +1,314 @@
+// 화면. 방(Host/Guest)이 주는 상태를 그리고 버튼을 행동으로 바꾼다. 글자는 모두 textContent로만 넣는다.
+import { evaluate, HAND_NAMES } from './engine.js';
+import { loadIdentity, newCode, cleanCode } from './net.js';
+import { Host, Guest, savedRoom, cleanName } from './room.js';
+
+const $ = (id) => document.getElementById(id);
+const won = (n) => n.toLocaleString('ko-KR');
+function el(tag, cls, ...kids) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  e.append(...kids.filter((k) => k !== null && k !== undefined));
+  return e;
+}
+function button(text, fn, cls) { const b = el('button', cls, text); b.type = 'button'; b.onclick = fn; return b; }
+let toastTimer;
+function toast(text) { $('toast').textContent = text; $('toast').classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').classList.remove('on'), 2200); }
+
+let room = null;
+let view = null;
+let clock = { rev: null, turnEnd: 0, nextEnd: 0 };
+let shownBoard = 0;
+let builtFor = '';
+let sent = -1;
+
+// ---------- 첫 화면 ----------
+const codeInUrl = () => cleanCode(location.hash.slice(1));
+function home(message = '') {
+  room = view = null;
+  $('room').hidden = true; $('home').hidden = false;
+  if ($('sheet').open) $('sheet').close();
+  document.title = '홀덤 테이블';
+  $('homeMsg').textContent = message;
+  const code = codeInUrl();
+  $('joinForm').hidden = !code;
+  $('createForm').hidden = !!code;
+  $('codeForm').hidden = !!code;
+  $('joinCode').textContent = code || '';
+  for (const i of document.querySelectorAll('input[name=name]')) i.value = localStorage.getItem('ht.name') || '';
+}
+function takeName(form) {
+  const name = cleanName(form.elements.name.value);
+  if (!name) { $('homeMsg').textContent = '이름을 적어 주세요.'; return null; }
+  localStorage.setItem('ht.name', name);
+  return name;
+}
+
+// 같은 방을 한 브라우저의 두 탭에서 열면 상태가 엉킨다. 탭 하나만 허용한다.
+function lock(code) {
+  if (!navigator.locks) return Promise.resolve(() => {});
+  return new Promise((ok) => {
+    navigator.locks.request('ht.' + code, { ifAvailable: true }, (l) => {
+      if (!l) { ok(null); return undefined; }
+      return new Promise((release) => ok(release));
+    });
+  });
+}
+let unlock = null;
+
+async function enter(code, name, cfg) {
+  if (room) return;
+  unlock = await lock(code);
+  if (!unlock) return home('이 방이 다른 탭에 열려 있습니다. 그 탭에서 이어 하세요.');
+  clock = { rev: null, turnEnd: 0, nextEnd: 0 }; shownBoard = 0; builtFor = ''; sent = -1;
+  history.replaceState(null, '', '#' + code);
+  sessionStorage.setItem('ht.in', code);
+  $('home').hidden = true; $('room').hidden = false;
+  $('code').textContent = `${code.slice(0, 4)} ${code.slice(4)}`;
+  $('seats').replaceChildren(); $('hero').replaceChildren(); $('actions').replaceChildren(); $('board').replaceChildren();
+  $('pot').textContent = ''; $('info').textContent = ''; $('start').hidden = true;
+  $('status').textContent = '연결하는 중';
+  const ui = { onView, onWait, onEnd };
+  try {
+    const me = await loadIdentity();
+    const saved = savedRoom(code);
+    room = cfg || saved ? await Host.open({ code, me, name, cfg, saved, ui }) : await Guest.open({ code, me, name, ui });
+  } catch (e) {
+    console.error(e);
+    unlock(); sessionStorage.removeItem('ht.in');
+    return home('방을 열지 못했습니다. 최신 브라우저에서 다시 열어 주세요.');
+  }
+  room.show(); // 여는 동안 온 신호는 무시했으니 지금 한 번 그린다
+  keepAwake();
+}
+
+$('createForm').onsubmit = (e) => {
+  e.preventDefault();
+  const f = e.target, name = takeName(f);
+  if (!name) return;
+  const [sb, bb] = f.elements.blinds.value.split('/').map(Number);
+  enter(newCode(), name, { stack: +f.elements.stack.value, sb, bb, turnSec: +f.elements.turn.value });
+};
+$('joinForm').onsubmit = (e) => { e.preventDefault(); const name = takeName(e.target); if (name) enter(codeInUrl(), name); };
+$('codeForm').onsubmit = (e) => {
+  e.preventDefault();
+  const code = cleanCode(e.target.elements.code.value);
+  if (code) location.hash = code; else $('homeMsg').textContent = '방 코드는 영문과 숫자 8자리입니다.';
+};
+$('toCreate').onclick = () => { history.replaceState(null, '', location.pathname + location.search); home(); };
+addEventListener('hashchange', () => { if (!room) home(); });
+
+// 방장·참가자 휴대폰 화면이 꺼지면 연결이 끊기므로 켜 둔다
+async function keepAwake() { try { if (room && !document.hidden) await navigator.wakeLock?.request('screen'); } catch { /* 지원 안 함 */ } }
+document.addEventListener('visibilitychange', keepAwake);
+
+// ---------- 방에서 오는 신호 ----------
+function onWait({ links, hostOk }) {
+  if (view || !room) return;
+  $('status').textContent = !links ? '연결하는 중' : hostOk ? '방장을 찾는 중' : '방장이 응답하지 않습니다. 방장이 방을 열어 두었는지 확인하세요.';
+}
+function onEnd(why) {
+  unlock?.(); sessionStorage.removeItem('ht.in');
+  history.replaceState(null, '', location.pathname + location.search);
+  home({ full: '자리가 모두 찼습니다(최대 8명).', kicked: '방장이 자리를 비우게 했습니다.', bye: '방장이 방을 닫았습니다.' }[why]);
+}
+function onView(v, info, rev) {
+  if (!room || $('room').hidden) return;
+  view = v;
+  if (rev === undefined || rev !== clock.rev) clock = { rev, turnEnd: Date.now() + v.left, nextEnd: v.next ? Date.now() + v.next : 0 };
+  const b = $('banner');
+  b.textContent = !info.links ? '인터넷 연결이 끊겼습니다. 다시 연결하는 중입니다.' : !info.hostOk ? '방장과 연결이 끊겼습니다. 방장이 돌아오면 이어집니다.' : '';
+  b.hidden = !b.textContent;
+  render();
+}
+
+// ---------- 그리기 ----------
+const RANK = ['2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A'];
+const SUIT = ['♠', '♥', '♦', '♣'];
+const SUIT_KO = ['스페이드', '하트', '다이아', '클로버'];
+function card(c, cls = '') {
+  if (c === null) { const e = el('div', 'card back'); e.setAttribute('aria-label', '뒤집힌 카드'); e.role = 'img'; return e; }
+  const s = c & 3;
+  const e = el('div', `card ${s === 1 || s === 2 ? 'red' : ''} ${cls}`, el('b', '', RANK[c >> 2]), el('i', '', SUIT[s] + '\uFE0E'));
+  e.role = 'img'; e.setAttribute('aria-label', `${SUIT_KO[s]} ${RANK[c >> 2]}`);
+  return e;
+}
+
+// 내 자리(아래)에서 시계 방향으로 도는 자리 7곳의 위치(%)
+const SPOT = { LL: [0, 76], LH: [0, 30], TL: [23, 7], TM: [50, 7], TR: [77, 7], RH: [100, 30], RL: [100, 76] };
+const LAYOUT = [[], ['TM'], ['LH', 'RH'], ['LH', 'TM', 'RH'], ['LL', 'LH', 'RH', 'RL'], ['LL', 'LH', 'TM', 'RH', 'RL'], ['LL', 'LH', 'TL', 'TR', 'RH', 'RL'], ['LL', 'LH', 'TL', 'TM', 'TR', 'RH', 'RL']];
+
+const winCards = (v) => { // 이긴 사람들의 족보를 이루는 카드
+  if (!v.result?.shown) return null;
+  return new Set(Object.keys(v.result.wins).flatMap((id) => v.result.hands[id]?.cards || []));
+};
+function stateText(p, v) {
+  if (v.phase === 'showdown' && v.result?.wins[p.id]) return `+${won(v.result.wins[p.id])}`;
+  if (p.left) return '나감';
+  if (!p.online) return '연결 끊김';
+  if (p.inHand && v.phase === 'showdown' && v.result?.hands[p.id]) return v.result.hands[p.id].name;
+  if (p.inHand && v.phase !== 'idle') return [p.last, p.bet ? won(p.bet) : ''].filter(Boolean).join(' ');
+  if (!p.stack) return '칩 없음';
+  return p.sitOut ? '쉬는 중' : v.phase === 'idle' ? '' : '다음 판부터';
+}
+const outOf = (p, v) => p.left || !p.online || p.folded || (!p.inHand && v.phase !== 'idle') || p.sitOut;
+const mark = (p, v) => (v.handNo && p.seat === v.dealerSeat && p.inHand ? Object.assign(el('span', 'mark', 'D'), { title: '딜러' }) : null);
+
+function render() {
+  const v = view;
+  const me = v.players.find((p) => p.id === v.me);
+  if (!me) return;
+  const best = winCards(v);
+  const cls = (c) => (best ? (best.has(c) ? 'best' : 'off') : '');
+
+  $('info').replaceChildren(el('span', '', `블라인드 ${won(v.cfg.sb)}/${won(v.cfg.bb)}`), ' ', el('span', '', v.handNo ? `${v.handNo}번째 판` : ''));
+  $('pot').textContent = v.pot ? `팟 ${won(v.pot)}` : '';
+
+  const i = v.players.indexOf(me);
+  const others = [...v.players.slice(i + 1), ...v.players.slice(0, i)];
+  $('seats').replaceChildren(...others.map((p, k) => {
+    const spot = LAYOUT[others.length][k];
+    const [x, y] = SPOT[spot];
+    const open = p.cards.some((c) => c !== null);
+    const cards = p.cards.length && p.inHand && !p.folded ? el('div', `cards${open ? ' open' : ''}`, ...p.cards.map((c) => card(c, cls(c)))) : null;
+    const s = el('div', `seat ${spot}${cards ? ' has' : ''}${open ? ' show' : ''}${outOf(p, v) ? ' out' : ''}${v.turn === p.id ? ' turn' : ''}${v.phase === 'showdown' && v.result.wins[p.id] ? ' win' : ''}`,
+      el('div', 'name', el('span', '', p.name), mark(p, v)), el('div', 'stack', won(p.stack)), el('div', 'last', stateText(p, v)), cards,
+      v.turn === p.id ? el('div', 'timer') : null);
+    // 가장자리 자리는 상자 절반만큼 안으로 들인다
+    s.style.left = `calc(${x}% + ${(50 - x) / 50} * var(--half))`;
+    s.style.top = `calc(${y}% + ${y < 10 ? 10 : 0}px)`;
+    return s;
+  }));
+
+  if (v.board.length < shownBoard) shownBoard = 0;
+  const idle = v.phase === 'idle';
+  $('board').hidden = idle;
+  $('board').replaceChildren(...Array.from({ length: 5 }, (_, k) => (k < v.board.length ? card(v.board[k], `${cls(v.board[k])}${k >= shownBoard ? ' new' : ''}`) : el('div', 'card slot'))));
+  shownBoard = v.board.length;
+
+  // 내 자리
+  const h = $('hero');
+  h.className = `hero${v.turn === me.id ? ' turn' : ''}`;
+  let hand = '';
+  if (me.cards.length && !me.folded) {
+    hand = v.board.length >= 3 ? evaluate([...me.cards, ...v.board]).name : me.cards[0] >> 2 === me.cards[1] >> 2 ? HAND_NAMES[1] : HAND_NAMES[0];
+  }
+  h.replaceChildren(
+    el('div', 'cards', ...(me.cards.length ? me.cards.map((c) => card(c, me.folded ? 'off' : cls(c))) : [el('div', 'card slot'), el('div', 'card slot')])),
+    el('div', 'who', el('div', 'name', el('span', '', me.name), mark(me, v)), el('div', 'hand', hand)),
+    el('div', 'right', el('strong', '', won(me.stack)), el('span', '', v.result?.hands[me.id] && !v.result.wins[me.id] ? '' : stateText(me, v))),
+    v.turn === me.id ? el('div', 'timer') : '');
+
+  renderActions(v, me);
+  if ($('sheet').open) renderSheet();
+  document.title = v.turn === me.id ? '내 차례 — 홀덤 테이블' : '홀덤 테이블';
+  tick();
+}
+
+function statusText(v) {
+  const name = (id) => v.players.find((p) => p.id === id)?.name ?? '나간 사람';
+  if (v.phase === 'showdown') {
+    const w = Object.keys(v.result.wins);
+    const how = v.result.shown && v.result.hands[w[0]] ? `, ${v.result.hands[w[0]].name}` : '';
+    const text = `${w.map(name).join(', ')} 승리${how}`;
+    return clock.nextEnd ? text : `${text}. 칩이 있는 사람이 둘 이상이면 다음 판을 시작합니다.`;
+  }
+  if (v.phase === 'idle') {
+    if (v.players.length < 2) return room.isHost ? '초대 링크를 보내 친구를 부르세요.' : '다른 사람을 기다리는 중';
+    return room.isHost && !v.running ? `${v.players.length}명이 앉았습니다.` : '방장이 시작하기를 기다리는 중';
+  }
+  if (!v.turn) return '올인, 남은 카드를 엽니다';
+  return v.turn === v.me ? '내 차례' : `${name(v.turn)} 차례`;
+}
+
+// 매초 바뀌는 것만 따로 갱신한다
+function tick() {
+  const v = view;
+  if (!v || $('room').hidden) return;
+  const text = statusText(v);
+  if ($('status').textContent !== text) $('status').textContent = text;
+  $('start').hidden = !(room.isHost && !v.running && v.players.length > 1);
+  const left = Math.max(0, clock.turnEnd - Date.now());
+  for (const t of document.querySelectorAll('.timer')) {
+    t.style.transform = `scaleX(${left / (v.cfg.turnSec * 1000)})`;
+    t.classList.toggle('late', left < 7000);
+  }
+}
+setInterval(tick, 200);
+
+function renderActions(v, me) {
+  const box = $('actions');
+  const l = v.legal;
+  const broke = !me.stack && !(me.inHand && v.phase !== 'showdown' && v.phase !== 'idle');
+  const key = l ? `t${v.turnId}` : broke ? 'rebuy' : me.sitOut ? 'sit' : '';
+  if (key === builtFor) return; // 고르던 금액이 지워지지 않게 차례가 바뀔 때만 새로 만든다
+  builtFor = key;
+  box.replaceChildren();
+  if (broke) return box.append(el('div', 'main', button(`칩 ${won(v.cfg.stack)} 다시 받기`, () => room.rebuy(), 'primary')));
+  if (!l) { if (me.sitOut) box.append(el('div', 'main', button('다시 참여하기', () => room.sit(false), 'primary'))); return; }
+
+  navigator.vibrate?.(80);
+  const send = (type, amount) => {
+    if (sent === v.turnId) return;
+    sent = v.turnId;
+    for (const x of box.querySelectorAll('button, input')) x.disabled = true;
+    room.act(type, amount, v.turnId);
+  };
+  const main = el('div', 'main',
+    button('폴드', () => send('fold')),
+    l.call ? button(l.call === me.stack ? `올인 ${won(l.call)}` : `콜 ${won(l.call)}`, () => send('call')) : button('체크', () => send('check')));
+  if (l.canRaise) {
+    const go = button('', () => send('raise', amount()), 'primary');
+    const range = Object.assign(el('input'), { type: 'range', min: l.min, max: l.max, step: 1, value: l.min });
+    const num = Object.assign(el('input'), { type: 'number', inputMode: 'numeric', min: l.min, max: l.max, value: l.min });
+    range.setAttribute('aria-label', '베팅액 조절'); num.setAttribute('aria-label', '베팅액');
+    const clamp = (n) => Math.min(l.max, Math.max(l.min, Math.round(n) || l.min));
+    const amount = () => clamp(+num.value);
+    const label = () => { const a = amount(); go.textContent = a === l.max ? `올인 ${won(a)}` : `${v.curBet ? '레이즈' : '벳'} ${won(a)}`; };
+    const set = (n) => { num.value = range.value = clamp(n); label(); };
+    // 슬라이더는 스몰 블라인드 단위로 끊는다
+    range.oninput = () => { const n = +range.value; num.value = n >= l.max || n <= l.min ? clamp(n) : clamp(Math.round(n / v.cfg.sb) * v.cfg.sb); label(); };
+    num.oninput = () => { range.value = amount(); label(); };
+    num.onblur = () => set(+num.value);
+    const potBet = (f) => v.curBet + f * (v.pot + l.call);
+    box.append(el('div', 'size', button('½팟', () => set(potBet(0.5))), button('팟', () => set(potBet(1))), button('올인', () => set(l.max)), range, num));
+    main.append(go);
+    label();
+  }
+  box.append(main);
+}
+
+// ---------- 기록 창 ----------
+function renderSheet() {
+  const v = view;
+  $('ledger').replaceChildren(...v.players.map((p) => {
+    const net = p.stack + (v.phase === 'showdown' ? 0 : p.total) - p.buyin;
+    const kick = room.isHost && p.id !== v.me && !p.left
+      ? button('내보내기', () => { if (confirm(`${p.name}님을 내보낼까요? 이 방에 다시 들어올 수 없습니다.`)) room.kick(p.id); }) : '';
+    return el('tr', '', el('td', '', p.name), el('td', '', won(p.stack)), el('td', '', (net > 0 ? '+' : '') + won(net)), el('td', '', kick));
+  }));
+  $('log').replaceChildren(...[...v.log].reverse().map((t) => el('li', '', t)));
+  const me = v.players.find((p) => p.id === v.me);
+  $('sit').textContent = me?.sitOut ? '다시 참여하기' : '다음 판부터 쉬기';
+}
+$('menu').onclick = () => { if (!view && room?.isHost) return; $('leave').textContent = room?.isHost ? '방 닫기' : '나가기'; if (view) renderSheet(); $('sit').hidden = !view; $('sheet').showModal(); };
+$('closeSheet').onclick = () => $('sheet').close();
+$('sheet').onclick = (e) => { if (e.target === $('sheet')) $('sheet').close(); };
+$('sit').onclick = () => { room.sit(!view.players.find((p) => p.id === view.me).sitOut); $('sheet').close(); };
+$('leave').onclick = async () => {
+  if (!confirm(room.isHost ? '방을 닫으면 모두의 게임이 끝납니다. 닫을까요?' : '방에서 나갈까요?')) return;
+  const r = room;
+  onEnd();
+  await r.leave();
+};
+$('start').onclick = () => room.start();
+$('invite').onclick = async () => {
+  const url = `${location.origin}${location.pathname}#${codeInUrl()}`;
+  if (navigator.share && matchMedia('(pointer: coarse)').matches) { try { await navigator.share({ title: '홀덤 테이블', url }); } catch { /* 취소 */ } return; }
+  try { await navigator.clipboard.writeText(url); toast('초대 링크를 복사했습니다'); } catch { prompt('이 링크를 보내세요', url); }
+};
+
+// 새로고침하면 있던 방으로 바로 돌아간다
+const code = codeInUrl();
+if (code && (sessionStorage.getItem('ht.in') === code || savedRoom(code)) && localStorage.getItem('ht.name')) enter(code, localStorage.getItem('ht.name'));
+else home();
