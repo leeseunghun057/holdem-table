@@ -1,6 +1,7 @@
 // 입구. 요청을 계정(Bank)과 방(Room)으로 나눠 보낸다.
 import { Bank } from './bank.js';
 import { Room } from './room.js';
+import { LEVELS } from '../js/bot.js';
 import { guestId, cleanName, STACKS, BLINDS, TURNS } from './shared.js';
 export { Bank, Room };
 
@@ -20,7 +21,7 @@ export default {
 
     const bank = env.BANK.get(env.BANK.idFromName('main'));
     const room = url.pathname.match(/^\/(?:api\/rooms|room)\/(\d{4}|[A-HJKMNP-Z2-9]{8})$/); // 8자리는 2026-12-23 이전에 만든 방
-    const ip = req.headers.get('CF-Connecting-IP') || 'local';
+    const ip = env.DEV === '1' ? req.headers.get('X-Test-IP') || 'dev' : req.headers.get('CF-Connecting-IP') || 'local';
     try {
       if (room) {
         if ((await bank.tries('miss', ip)) >= MISSES) return json({ error: '없는 방을 너무 많이 찾았습니다. 10분 뒤에 다시 해 주세요.' }, 429);
@@ -52,6 +53,8 @@ export default {
           const stack = +body.stack, blinds = String(body.blinds), turnSec = +body.turnSec, coin = !!body.coin, pineapple = body.pineapple === true, bots = coin ? 0 : +(body.bots ?? 0);
           if (!Number.isInteger(bots) || bots < 0 || bots > 7) return json({ error: '봇은 1~7명까지입니다.' });
           if (!STACKS.includes(stack) || !BLINDS.includes(blinds) || !TURNS.includes(turnSec)) return json({ error: '방 설정이 올바르지 않습니다.' });
+          const level = String(body.level ?? 'normal');
+          if (!Object.hasOwn(LEVELS, level)) return json({ error: '방 설정이 올바르지 않습니다.' });
           const [sb, bb] = blinds.split('/').map(Number);
           if (bb * 20 > stack) return json({ error: '시작 칩은 큰 블라인드의 20배 이상이어야 합니다.' });
           const user = sess ? await bank.auth(sess) : null;
@@ -63,7 +66,7 @@ export default {
           if (!owner) return json({ error: '잘못된 요청입니다.' });
           for (let i = 0; i < 40; i++) { // 쓰고 있는 번호면 다시 뽑는다
             const code = newCode();
-            if (await env.ROOM.get(env.ROOM.idFromName(code)).init(code, { stack, sb, bb, turnSec, pineapple }, coin, owner, bots)) return json({ code });
+            if (await env.ROOM.get(env.ROOM.idFromName(code)).init(code, { stack, sb, bb, turnSec: bots && level === 'tutor' ? 300 : turnSec, pineapple }, coin, owner, bots, level)) return json({ code });
           }
           return json({ error: '지금은 열린 방이 너무 많습니다. 잠시 뒤에 다시 해 주세요.' }, 503);
         }

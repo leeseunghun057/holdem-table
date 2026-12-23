@@ -4,8 +4,8 @@ const API = process.argv[2] || 'http://127.0.0.1:8787';
 const Origin = API.includes('127.0.0.1') ? 'http://127.0.0.1:8790' : 'https://leeseunghun057.github.io';
 const tag = Math.random().toString(36).slice(2, 7);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const call = async (path, body, sess, origin = Origin) => {
-  const r = await fetch(API + path, { method: body ? 'POST' : 'GET', headers: { Origin: origin, ...(sess && { Authorization: 'Bearer ' + sess }) }, body: body && JSON.stringify(body) });
+const call = async (path, body, sess, origin = Origin, ip) => {
+  const r = await fetch(API + path, { method: body ? 'POST' : 'GET', headers: { Origin: origin, ...(ip && { 'X-Test-IP': ip }), ...(sess && { Authorization: 'Bearer ' + sess }) }, body: body && JSON.stringify(body) });
   return { status: r.status, ...(await r.json()) };
 };
 const me = async (s) => (await call('/api/me', {}, s)).me;
@@ -146,10 +146,11 @@ step('파인애플: 한 장 버리기, 시간 초과 자동 버리기');
 // 봇 연습: 앉으면 바로 시작하고, 봇이 스스로 두고, 사람이 나가면 멈춘다
 const bk = guest();
 assert.match((await call('/api/rooms', { coin: false, bots: 9, stack: 5000, blinds: '25/50', turnSec: 60, guest: bk, name: '나' })).error, /봇/);
-const br = await call('/api/rooms', { coin: false, bots: 3, stack: 5000, blinds: '25/50', turnSec: 60, guest: bk, name: '나' });
+assert.match((await call('/api/rooms', { coin: false, bots: 2, level: 'toString', stack: 5000, blinds: '25/50', turnSec: 60, guest: bk, name: '나' })).error, /설정/);
+const br = await call('/api/rooms', { coin: false, bots: 3, level: 'hard', stack: 5000, blinds: '25/50', turnSec: 60, guest: bk, name: '나' });
 const y = sit(br.code, { guest: bk, name: '나' });
 await until(() => y.v?.phase === 'preflop', '봇 방 자동 시작');
-assert.equal(y.v.players.length, 4); assert.equal(y.v.host, y.v.me);
+assert.equal(y.v.players.length, 4); assert.equal(y.v.level, 'hard'); assert.equal(y.v.host, y.v.me);
 for (let end = Date.now() + 45000, acted = -1; y.v.handNo < 2 || y.v.phase === 'showdown';) {
   if (Date.now() > end) throw new Error('시간 초과: 봇과 한 판');
   assert.ok(y.v.phase === 'showdown' || y.v.players.every((p) => p.id === y.v.me || !y.v.turn || p.cards.every((c) => c === null)), '봇의 패도 숨긴다');
@@ -166,9 +167,9 @@ assert.ok(codes.every((r) => /^\d{4}$/.test(r.code))); assert.equal(new Set(code
 step('방 코드 숫자 4자리, 중복 없음');
 if (guestOnly) process.exit(0);
 const seen = [];
-for (let i = 0; i < 60 && !seen.includes(429); i++) seen.push((await call('/api/rooms/' + String(i * 137 % 10000).padStart(4, '0'))).status);
+for (let i = 0; i < 60 && !seen.includes(429); i++) seen.push((await call('/api/rooms/' + String(i * 137 % 10000).padStart(4, '0'), undefined, undefined, Origin, tag)).status);
 assert.ok(seen.includes(429) && seen.length > 25, '마구 찾기 차단');
-assert.equal((await call('/api/rooms/' + codes[0].code)).status, 429, '막힌 동안에는 있는 방도 알려 주지 않는다');
+assert.equal((await call('/api/rooms/' + codes[0].code, undefined, undefined, Origin, tag)).status, 429, '막힌 동안에는 있는 방도 알려 주지 않는다');
 step('없는 방 마구 찾기 차단');
 
 assert.ok((await call('/api/rank')).rank.length > 0);

@@ -53,6 +53,12 @@
         <label><input type="radio" name="rule" value="holdem" checked><span>홀덤<small>2장을 받습니다</small></span></label>
         <label><input type="radio" name="rule" value="pineapple"><span>파인애플<small>3장 받고 한 장 버림</small></span></label>
       </fieldset>
+      <fieldset class="kind four" id="levelBox" hidden><legend>봇 난이도</legend>
+        <label><input type="radio" name="level" value="tutor"><span>튜토리얼</span></label>
+        <label><input type="radio" name="level" value="easy"><span>쉬움</span></label>
+        <label><input type="radio" name="level" value="normal" checked><span>보통</span></label>
+        <label><input type="radio" name="level" value="hard"><span>어려움</span></label>
+      </fieldset>
       <label class="nick">이름<input name="name" maxlength="10" autocomplete="nickname" required></label>
       <div class="row">
         <label>시작 칩<select name="stack"><option value="2000">2,000</option><option value="5000" selected>5,000</option><option value="10000">10,000</option><option value="20000">20,000</option><option value="50000">50,000</option></select></label>
@@ -85,6 +91,7 @@
       <div id="board" class="board"></div>
       <p class="line"><span id="status" aria-live="polite"></span><span id="count" aria-hidden="true"></span></p>
       <button id="bigInvite" type="button" hidden>초대 링크 보내기</button>
+      <div id="coach" aria-live="polite" hidden><b></b><p></p></div>
       <button id="start" class="primary" type="button" hidden>게임 시작</button>
     </div>
   </section>
@@ -93,10 +100,15 @@
 </main>
 
 <dialog id="sheet">
-  <header><h2>기록</h2><button type="button" data-close>닫기</button></header>
+  <header><h2>기록</h2><span><button type="button" id="openHands">족보</button> <button type="button" data-close>닫기</button></span></header>
   <table><thead><tr><th>이름</th><th>칩</th><th>손익</th><th></th></tr></thead><tbody id="ledger"></tbody></table>
   <ol id="log"></ol>
   <footer><button id="sit" type="button"></button><button id="leave" type="button">나가기</button></footer>
+</dialog>
+<dialog id="hands" aria-labelledby="handsTitle">
+  <header><h2 id="handsTitle">족보</h2><button type="button" data-close>닫기</button></header>
+  <ol id="handRows"></ol>
+  <p class="fine">위에 있을수록 강합니다. 내 카드와 가운데 카드를 합쳐 가장 좋은 5장으로 겨룹니다.</p>
 </dialog>
 <dialog id="auth" aria-labelledby="authTitle">
   <header><h2 id="authTitle"></h2><button type="button" data-close>닫기</button></header>

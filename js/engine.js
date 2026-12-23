@@ -331,7 +331,7 @@ export function viewFor(g, id) {
   return {
     me: id, cfg: g.cfg, phase: g.phase, board: g.board, pot: g.phase === 'showdown' ? g.result.pot : potOf(g),
     dealerSeat: g.dealerSeat, turn: g.turn, turnId: g.turnId, curBet: g.curBet, handNo: g.handNo,
-    result: g.result, log: g.log.slice(-40), legal: legal(g, id),
+    runout: g.runout, result: g.result, log: g.log.slice(-40), legal: legal(g, id),
     players: g.players.map((p) => ({
       id: p.id, name: p.name, seat: p.seat, stack: p.stack, buyin: p.buyin, bet: p.bet, inHand: p.inHand, folded: p.folded,
       allin: p.allin, last: p.last, sitOut: p.sitOut, left: p.left, total: p.total,

@@ -1,5 +1,7 @@
 // 화면. 서버가 주는 상태를 그리고 버튼을 행동으로 바꾼다. 글자는 모두 textContent로만 넣는다.
 import { evaluate, HAND_NAMES } from './engine.js';
+import { LEVELS } from './bot.js';
+import { coach } from './coach.js';
 import { Room, api, session, guestKey, cleanCode, cleanName } from './net.js';
 
 const $ = (id) => document.getElementById(id);
@@ -67,8 +69,9 @@ function drawNick() {
 }
 function drawKind() {
   const bot = $('createForm').elements.kind.value === 'bot';
-  $('botBox').hidden = !bot; $('turnBox').hidden = bot;
-  $('createForm').querySelector('.primary').textContent = bot ? '봇과 시작' : '방 만들기';
+  const tutor = bot && $('createForm').elements.level.value === 'tutor';
+  $('levelBox').hidden = !bot; $('botBox').hidden = !bot || tutor; $('turnBox').hidden = bot;
+  $('createForm').querySelector('.primary').textContent = tutor ? '배우기 시작' : bot ? '봇과 시작' : '방 만들기';
   drawNick();
 }
 function drawUser() {
@@ -116,6 +119,7 @@ function enter(code, name) {
   sessionStorage.setItem('ht.in', code);
   $('home').hidden = true; $('room').hidden = false;
   $('code').textContent = code;
+  coachFor = '';
   for (const id of ['seats', 'hero', 'actions', 'board', 'info']) $(id).replaceChildren();
   $('pot').textContent = $('count').textContent = '';
   $('start').hidden = $('bigInvite').hidden = $('banner').hidden = true;
@@ -134,10 +138,11 @@ $('createForm').onsubmit = async (e) => {
   if (!name) return;
   $('homeMsg').textContent = '';
   e.submitter.disabled = true;
-  const r = await api('/api/rooms', { coin, pineapple: f.rule.value === 'pineapple', stack: +f.stack.value, blinds: f.blinds.value, turnSec: bot ? 60 : +f.turn.value, bots: bot ? +f.bots.value : 0, guest: guestKey(), name });
+  const r = await api('/api/rooms', { coin, pineapple: f.rule.value === 'pineapple', stack: +f.stack.value, blinds: f.blinds.value, turnSec: bot ? 60 : +f.turn.value, bots: !bot ? 0 : f.level.value === 'tutor' ? 2 : +f.bots.value, level: f.level.value, guest: guestKey(), name });
   e.submitter.disabled = false;
   if (r.error) $('homeMsg').textContent = r.error; else enter(r.code, name);
 };
+for (const r of document.querySelectorAll('input[name=level]')) r.onchange = drawKind;
 for (const r of document.querySelectorAll('input[name=kind]')) r.onchange = () => { drawKind(); if (r.value === 'coin' && !me) openAuth('signup'); };
 $('joinForm').onsubmit = (e) => {
   e.preventDefault();
@@ -332,13 +337,13 @@ function render() {
   const best = winCards(v);
   const cls = (c) => (best ? (best.has(c) ? 'best' : 'off') : '');
 
-  $('info').replaceChildren(el('span', '', `${v.coin ? '코인 방' : v.bots ? '봇 연습' : '연습 방'}${v.cfg.pineapple ? ' 파인애플' : ''} ${won(v.cfg.sb)}/${won(v.cfg.bb)}`), ' ', el('span', '', v.handNo ? `${v.handNo}번째 판` : ''));
+  $('info').replaceChildren(el('span', '', `${v.coin ? '코인 방' : v.level ? (v.level === 'tutor' ? '튜토리얼' : `봇 연습 ${LEVELS[v.level]}`) : '연습 방'}${v.cfg.pineapple ? ' 파인애플' : ''} ${won(v.cfg.sb)}/${won(v.cfg.bb)}`), ' ', el('span', '', v.handNo ? `${v.handNo}번째 판` : ''));
   $('pot').textContent = v.pot ? `팟 ${won(v.pot)}` : '';
 
   const i = v.players.indexOf(mine);
   const others = [...v.players.slice(i + 1), ...v.players.slice(0, i)];
   $('seats').replaceChildren(...others.map((p, k) => {
-    const spot = LAYOUT[others.length][k];
+    const spot = v.level === 'tutor' && others.length === 2 ? ['TL', 'TR'][k] : LAYOUT[others.length][k];
     const [x, y] = SPOT[spot];
     const open = p.cards.some((c) => c !== null);
     const cards = p.cards.length && p.inHand && !p.folded ? el('div', `cards${open ? ' open' : ''}${p.cards.length > 2 ? ' three' : ''}`, ...p.cards.map((c) => card(c, cls(c)))) : null;
@@ -381,10 +386,28 @@ function render() {
     myTurn ? el('div', 'timer') : '');
   if (refocus !== null) h.querySelector('[aria-pressed=true]')?.focus();
 
+  renderCoach(v);
   renderActions(v, mine);
   if ($('sheet').open) renderSheet();
   document.title = myTurn ? '내 차례 — 홀덤 테이블' : '홀덤 테이블';
   tick();
+}
+
+// 튜토리얼 조언. 확률 계산이 무거우니 상황이 바뀔 때만 다시 만든다.
+let coachFor = '';
+let advice = null;
+function renderCoach(v) {
+  const on = v.level === 'tutor';
+  if (!on) advice = null;
+  $('coach').hidden = !on; $('table').classList.toggle('tutor', on);
+  if (!on) return;
+  const key = [v.handNo, v.turnId, v.phase, v.log.at(-1), v.players.find((p) => p.id === v.me).cards.length].join('/');
+  if (key === coachFor) return;
+  coachFor = key;
+  const c = coach(v);
+  advice = c.move;
+  $('coach').firstChild.textContent = c.tip && `추천: ${c.tip}`;
+  $('coach').lastChild.textContent = c.text;
 }
 
 function statusText(v) {
@@ -393,7 +416,8 @@ function statusText(v) {
     const w = Object.keys(v.result.wins);
     const how = v.result.shown && v.result.hands[w[0]] ? `, ${v.result.hands[w[0]].name}` : '';
     const text = `${w.map(name).join(', ')} 승리${how}`;
-    if (v.bots && !v.players.find((p) => p.id === v.me).stack) return `${text}. 칩을 다시 받으면 이어집니다.`;
+    if (v.level === 'tutor') return text;
+    if (v.level && !v.players.find((p) => p.id === v.me).stack) return `${text}. 칩을 다시 받으면 이어집니다.`;
     return clock.nextEnd ? text : `${text}. 칩이 있는 사람이 둘 이상이면 다음 판을 시작합니다.`;
   }
   if (v.phase === 'idle') {
@@ -416,7 +440,7 @@ function tick() {
   const timed = v.turn || v.phase === 'discard';
   const until = timed ? clock.turnEnd : v.phase === 'showdown' ? clock.nextEnd : 0;
   const secs = until ? `${Math.max(0, Math.ceil((until - Date.now()) / 1000))}` : '';
-  const count = secs && (timed ? secs : `다음 판 ${secs}`);
+  const count = secs && (v.level === 'tutor' ? '' : timed ? secs : `다음 판 ${secs}`);
   if ($('count').textContent !== count) $('count').textContent = count;
   $('table').classList.toggle('mine', v.turn === v.me || $('hero').classList.contains('turn'));
   const left = Math.max(0, clock.turnEnd - Date.now());
@@ -433,11 +457,13 @@ function renderActions(v, mine) {
   const broke = !mine.stack && !(mine.inHand && v.phase !== 'showdown' && v.phase !== 'idle');
   const recent = v.phase === 'idle' ? [] : v.log.slice(-3);
   const pick = choosing(mine, v);
-  const key = pick ? `d${v.handNo}/${picked}` : l ? `t${v.turnId}` : broke ? 'rebuy' : mine.sitOut ? 'sit' : `log${recent.join('|')}`;
+  const next = v.level === 'tutor' && v.phase === 'showdown' && isHost() && !broke;
+  const key = next ? 'next' : pick ? `d${v.handNo}/${picked}` : l ? `t${v.turnId}` : broke ? 'rebuy' : mine.sitOut ? 'sit' : `log${recent.join('|')}`;
   if (key === builtFor) return; // 고르던 금액이 지워지지 않게 차례가 바뀔 때만 새로 만든다
   builtFor = key;
   box.replaceChildren();
   if (broke) return box.append(el('div', 'main', button(v.coin ? `코인 ${won(v.cfg.stack)} 더 가져오기` : `칩 ${won(v.cfg.stack)} 다시 받기`, () => room.send({ t: 'rebuy' }), 'primary')));
+  if (next) return box.append(el('div', 'main', button('다음 판', (e) => { e.target.disabled = true; room.send({ t: 'start' }); }, 'primary')));
   if (pick) {
     if (picked === null) navigator.vibrate?.(80);
     const c = picked;
@@ -483,7 +509,7 @@ function renderActions(v, mine) {
     mode();
     box.append(swap, slide, tap);
     main.append(go);
-    label();
+    if (advice?.type === 'raise') set(advice.amount); else label(); // 추천 금액을 미리 맞춰 둔다
   }
   box.append(main);
 }
@@ -504,6 +530,13 @@ function renderSheet() {
   $('sit').textContent = v.players.find((p) => p.id === v.me)?.sitOut ? '다시 참여하기' : '다음 판부터 쉬기';
 }
 $('menu').onclick = () => { $('sit').hidden = !view; if (view) renderSheet(); $('sheet').showModal(); };
+const card5 = (t) => t.split(' ').map((x) => card(RANK.indexOf(x.slice(0, -1)) * 4 + 'shdc'.indexOf(x.at(-1))));
+$('handRows').replaceChildren(...[
+  ['로열 플러시', '10s Js Qs Ks As', '같은 무늬 10부터 A까지'], ['스트레이트 플러시', '5h 6h 7h 8h 9h', '같은 무늬로 이어진 5장'], ['포카드', 'Qs Qh Qd Qc 4s', '같은 숫자 4장'],
+  ['풀하우스', '8s 8h 8d Kc Ks', '트리플과 원페어'], ['플러시', '2d 6d 9d Jd Kd', '같은 무늬 5장'], ['스트레이트', '4s 5h 6d 7c 8s', '이어진 숫자 5장'], ['트리플', '7s 7h 7d Kc 2s', '같은 숫자 3장'],
+  ['투페어', 'Js Jh 5d 5c As', '페어 두 쌍'], ['원페어', '10s 10h Kd 6c 3s', '같은 숫자 2장'], ['하이카드', 'As Jh 8d 5c 2s', '아무것도 없으면 높은 숫자'],
+].map(([name, cards, what]) => el('li', '', el('div', '', el('b', '', name), el('small', '', what)), el('div', 'cards', ...card5(cards)))));
+$('openHands').onclick = () => $('hands').showModal();
 $('sit').onclick = () => { room.send({ t: 'sit', on: !view.players.find((p) => p.id === view.me).sitOut }); $('sheet').close(); };
 $('leave').onclick = () => {
   if (!confirm(view?.coin ? '방에서 나가고 남은 코인을 저장할까요?' : '방에서 나갈까요?')) return;

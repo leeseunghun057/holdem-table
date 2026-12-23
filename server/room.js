@@ -3,7 +3,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import * as E from '../js/engine.js';
 import { guestId, cleanName, hex } from './shared.js';
-import { BOTS, chooseDiscard, decide } from './bot.js';
+import { BOTS, chooseDiscard, decide } from '../js/bot.js';
 
 const STALE = 75000; // 이만큼 신호가 없으면 끊긴 것으로 본다(클라이언트는 15초마다 ping)
 const AWAY = 5 * 60000; // 이만큼 돌아오지 않으면 자리를 정리하고 코인을 돌려준다
@@ -19,10 +19,11 @@ export class Room extends DurableObject {
   // 계정 서버를 기다리는 동안 다른 메시지가 끼어들지 않게 한 줄로 세운다
   run(fn) { const p = this.queue.then(fn); this.queue = p.catch((e) => console.error(e)); return p; }
 
-  async init(code, cfg, coin, owner, bots = 0) {
+  async init(code, cfg, coin, owner, bots = 0, level = 'normal') {
     if (this.s) return false; // 이미 쓰고 있는 번호
     this.s = { code, coin, owner, g: E.createGame(cfg), running: false, banned: [], debts: [], born: Date.now(), nextAt: 0, deadline: 0, stepAt: 0, doneHand: 0, lastTurn: 0 };
     if (!coin) for (const [i, b] of BOTS.slice(0, bots).entries()) E.addPlayer(this.s.g, 'b' + i, b.name).bot = true;
+    if (bots) this.s.level = level;
     if (bots) this.s.running = true; // 봇 연습은 앉으면 바로 시작한다
     await this.save();
     return true;
@@ -65,7 +66,7 @@ export class Room extends DurableObject {
     for (const p of g.players) if (p.bot && E.mustDiscard(g, p)) E.discard(g, p.id, chooseDiscard(p.cards));
     const p = g.turn && E.find(g, g.turn);
     if (!p?.bot || g.turnId !== this.s.lastTurn) return; // 방금 넘어온 차례는 생각할 시간을 둔다
-    const m = decide(E.viewFor(g, p.id), BOTS[+p.id.slice(1)]);
+    const m = decide(E.viewFor(g, p.id), BOTS[+p.id.slice(1)], this.s.level);
     if (!E.act(g, p.id, m.type, m.amount)) E.act(g, p.id, E.legal(g, p.id).call ? 'fold' : 'check');
   }
   tell(ws, m) { try { ws.send(JSON.stringify(m)); } catch { /* 닫히는 중 */ } }
@@ -195,7 +196,7 @@ export class Room extends DurableObject {
     const { g } = s;
     if (g.phase === 'showdown' && s.doneHand !== g.handNo) {
       s.doneHand = g.handNo;
-      s.nextAt = Date.now() + (g.result.shown ? 8000 : 4000);
+      s.nextAt = Date.now() + (s.level === 'tutor' ? 60000 : g.result.shown ? 8000 : 4000); // 튜토리얼은 읽고 직접 넘긴다
       if (s.coin) s.report = { hand: g.handNo, rows: g.players.filter((p) => p.inHand && p.tab).map((p) => ({ seat: p.tab, stack: p.stack, won: g.result.wins[p.id] || 0 })) };
     }
     if (!E.inPlay(g)) for (const p of g.players) if (p.left) this.pay(p);
@@ -258,7 +259,7 @@ export class Room extends DurableObject {
     Object.assign(v, {
       running: s.running, host: s.owner, coin: s.coin,
       left: g.turn || g.phase === 'discard' ? Math.max(0, s.deadline - now) : 0,
-      bots: g.players.some((p) => p.bot),
+      level: s.level ?? null,
       next: g.phase === 'showdown' && this.ready() ? Math.max(0, s.nextAt - now) : 0,
     });
     for (const p of v.players) p.online = !E.find(g, p.id).offAt;
