@@ -139,7 +139,7 @@ x1.send({ t: 'discard', card: own(x2)[0] }); x1.send({ t: 'discard', card: 'x' }
 assert.equal(own(x1).length, 3);
 const gone = own(x1)[0]; x1.send({ t: 'discard', card: gone });
 await until(() => own(x1).length === 2, '버리기'); assert.ok(!own(x1).includes(gone)); assert.equal(x1.v.phase, 'discard');
-await until(() => x1.v.phase === 'preflop', '시간 초과 자동 버리기', 25000);
+await until(() => x1.v.phase === 'preflop' && x2.v.phase === 'preflop', '시간 초과 자동 버리기', 25000);
 assert.equal(own(x2).length, 2); assert.ok(x1.v.turn);
 for (const x of [x1, x2]) x.send({ t: 'leave' });
 step('파인애플: 한 장 버리기, 시간 초과 자동 버리기');
