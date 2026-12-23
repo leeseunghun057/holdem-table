@@ -147,10 +147,12 @@ function stateText(p, v) {
   if (p.left) return '나감';
   if (!p.online) return '연결 끊김';
   if (p.inHand && v.phase === 'showdown' && v.result?.hands[p.id]) return v.result.hands[p.id].name;
-  if (p.inHand && v.phase !== 'idle') return [p.last, p.bet ? won(p.bet) : ''].filter(Boolean).join(' ');
+  if (p.inHand && v.phase !== 'idle') return p.last;
   if (!p.stack) return '칩 없음';
   return p.sitOut ? '쉬는 중' : v.phase === 'idle' ? '' : '다음 판부터';
 }
+// 이번 라운드에 낸 돈은 행동 이름보다 밝게 따로 보여 준다
+const betOf = (p, v) => (p.bet && v.phase !== 'showdown' ? el('strong', 'bet', won(p.bet)) : null);
 const outOf = (p, v) => p.left || !p.online || p.folded || (!p.inHand && v.phase !== 'idle') || p.sitOut;
 const mark = (p, v) => (v.handNo && p.seat === v.dealerSeat && p.inHand ? Object.assign(el('span', 'mark', 'D'), { title: '딜러' }) : null);
 
@@ -172,7 +174,7 @@ function render() {
     const open = p.cards.some((c) => c !== null);
     const cards = p.cards.length && p.inHand && !p.folded ? el('div', `cards${open ? ' open' : ''}`, ...p.cards.map((c) => card(c, cls(c)))) : null;
     const s = el('div', `seat ${spot}${cards ? ' has' : ''}${open ? ' show' : ''}${outOf(p, v) ? ' out' : ''}${v.turn === p.id ? ' turn' : ''}${v.phase === 'showdown' && v.result.wins[p.id] ? ' win' : ''}`,
-      el('div', 'name', el('span', '', p.name), mark(p, v)), el('div', 'stack', won(p.stack)), el('div', 'last', stateText(p, v)), cards,
+      el('div', 'name', el('span', '', p.name), mark(p, v)), el('div', `stack${p.stack > 99999 ? ' long' : ''}`, won(p.stack)), el('div', 'last', betOf(p, v), stateText(p, v)), cards,
       v.turn === p.id ? el('div', 'timer') : null);
     // 가장자리 자리는 상자 절반만큼 안으로 들인다
     s.style.left = `calc(${x}% + ${(50 - x) / 50} * var(--half))`;
@@ -196,7 +198,7 @@ function render() {
   h.replaceChildren(
     el('div', 'cards', ...(me.cards.length ? me.cards.map((c) => card(c, me.folded ? 'off' : cls(c))) : [el('div', 'card slot'), el('div', 'card slot')])),
     el('div', 'who', el('div', 'name', el('span', '', me.name), mark(me, v)), el('div', 'hand', hand)),
-    el('div', 'right', el('strong', '', won(me.stack)), el('span', '', v.result?.hands[me.id] && !v.result.wins[me.id] ? '' : stateText(me, v))),
+    el('div', 'right', el('strong', '', won(me.stack)), betOf(me, v), el('span', '', v.result?.hands[me.id] && !v.result.wins[me.id] ? '' : stateText(me, v))),
     v.turn === me.id ? el('div', 'timer') : '');
 
   renderActions(v, me);
@@ -228,6 +230,12 @@ function tick() {
   const text = statusText(v);
   if ($('status').textContent !== text) $('status').textContent = text;
   $('start').hidden = !(room.isHost && !v.running && v.players.length > 1);
+  $('bigInvite').hidden = v.phase !== 'idle';
+  const until = v.turn ? clock.turnEnd : v.phase === 'showdown' ? clock.nextEnd : 0;
+  const secs = until ? `${Math.max(0, Math.ceil((until - Date.now()) / 1000))}` : '';
+  const count = secs && (v.turn ? secs : `다음 판 ${secs}`);
+  if ($('count').textContent !== count) $('count').textContent = count;
+  $('table').classList.toggle('mine', v.turn === v.me);
   const left = Math.max(0, clock.turnEnd - Date.now());
   for (const t of document.querySelectorAll('.timer')) {
     t.style.transform = `scaleX(${left / (v.cfg.turnSec * 1000)})`;
@@ -240,12 +248,17 @@ function renderActions(v, me) {
   const box = $('actions');
   const l = v.legal;
   const broke = !me.stack && !(me.inHand && v.phase !== 'showdown' && v.phase !== 'idle');
-  const key = l ? `t${v.turnId}` : broke ? 'rebuy' : me.sitOut ? 'sit' : '';
+  const recent = v.phase === 'idle' ? [] : v.log.slice(-3);
+  const key = l ? `t${v.turnId}` : broke ? 'rebuy' : me.sitOut ? 'sit' : `log${recent.join('|')}`;
   if (key === builtFor) return; // 고르던 금액이 지워지지 않게 차례가 바뀔 때만 새로 만든다
   builtFor = key;
   box.replaceChildren();
   if (broke) return box.append(el('div', 'main', button(`칩 ${won(v.cfg.stack)} 다시 받기`, () => room.rebuy(), 'primary')));
-  if (!l) { if (me.sitOut) box.append(el('div', 'main', button('다시 참여하기', () => room.sit(false), 'primary'))); return; }
+  if (!l) {
+    if (me.sitOut) box.append(el('div', 'main', button('다시 참여하기', () => room.sit(false), 'primary')));
+    else box.append(el('ol', 'recent', ...recent.map((t) => el('li', '', t))));
+    return;
+  }
 
   navigator.vibrate?.(80);
   const send = (type, amount) => {
@@ -256,22 +269,22 @@ function renderActions(v, me) {
   };
   const main = el('div', 'main',
     button('폴드', () => send('fold')),
-    l.call ? button(l.call === me.stack ? `올인 ${won(l.call)}` : `콜 ${won(l.call)}`, () => send('call')) : button('체크', () => send('check')));
+    l.call ? button(l.call === me.stack ? `올인 ${won(l.call)}` : `콜 ${won(l.call)}`, () => send('call'), 'primary') : button('체크', () => send('check'), 'primary'));
   if (l.canRaise) {
-    const go = button('', () => send('raise', amount()), 'primary');
+    const go = button('', () => send('raise', amount()), 'raise');
     const range = Object.assign(el('input'), { type: 'range', min: l.min, max: l.max, step: 1, value: l.min });
     const num = Object.assign(el('input'), { type: 'number', inputMode: 'numeric', min: l.min, max: l.max, value: l.min });
     range.setAttribute('aria-label', '베팅액 조절'); num.setAttribute('aria-label', '베팅액');
     const clamp = (n) => Math.min(l.max, Math.max(l.min, Math.round(n) || l.min));
     const amount = () => clamp(+num.value);
-    const label = () => { const a = amount(); go.textContent = a === l.max ? `올인 ${won(a)}` : `${v.curBet ? '레이즈' : '벳'} ${won(a)}`; };
+    const label = () => { const a = amount(); range.style.setProperty('--p', `${((a - l.min) / (l.max - l.min || 1)) * 100}%`); go.textContent = a === l.max ? `올인 ${won(a)}` : `${v.curBet ? '레이즈' : '벳'} ${won(a)}`; };
     const set = (n) => { num.value = range.value = clamp(n); label(); };
     // 슬라이더는 스몰 블라인드 단위로 끊는다
     range.oninput = () => { const n = +range.value; num.value = n >= l.max || n <= l.min ? clamp(n) : clamp(Math.round(n / v.cfg.sb) * v.cfg.sb); label(); };
     num.oninput = () => { range.value = amount(); label(); };
     num.onblur = () => set(+num.value);
     const potBet = (f) => v.curBet + f * (v.pot + l.call);
-    box.append(el('div', 'size', button('½팟', () => set(potBet(0.5))), button('팟', () => set(potBet(1))), button('올인', () => set(l.max)), range, num));
+    box.append(el('div', 'size', el('div', 'presets', button('최소', () => set(l.min)), button('½팟', () => set(potBet(0.5))), button('팟', () => set(potBet(1))), button('올인', () => set(l.max))), range, num));
     main.append(go);
     label();
   }
@@ -302,7 +315,7 @@ $('leave').onclick = async () => {
   await r.leave();
 };
 $('start').onclick = () => room.start();
-$('invite').onclick = async () => {
+$('bigInvite').onclick = $('invite').onclick = async () => {
   const url = `${location.origin}${location.pathname}#${codeInUrl()}`;
   if (navigator.share && matchMedia('(pointer: coarse)').matches) { try { await navigator.share({ title: '홀덤 테이블', url }); } catch { /* 취소 */ } return; }
   try { await navigator.clipboard.writeText(url); toast('초대 링크를 복사했습니다'); } catch { prompt('이 링크를 보내세요', url); }
