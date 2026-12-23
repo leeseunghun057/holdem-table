@@ -24,7 +24,7 @@
   <section class="entry">
     <div class="wallet">
       <div id="guestBox"><p>로그인하면 코인이 저장됩니다.</p><button type="button" id="openAuth">로그인 · 가입</button></div>
-      <div id="userBox" hidden><p><span id="userName"></span><strong id="coins"></strong></p><button type="button" id="openAccount">내 계정</button></div>
+      <div id="userBox" hidden><p><span id="userName"></span><strong id="coins"></strong></p><button type="button" id="openAccount">내 계정</button><button type="button" id="openFriends">친구</button></div>
       <button type="button" id="openRank">순위</button>
     </div>
     <div id="resume" hidden></div>
@@ -40,6 +40,10 @@
       <fieldset class="kind"><legend>방 종류</legend>
         <label><input type="radio" name="kind" value="coin"><span>코인 방<small>내 코인으로, 결과가 저장됩니다</small></span></label>
         <label><input type="radio" name="kind" value="free" checked><span>연습 방<small>공짜 칩으로, 손님도 됩니다</small></span></label>
+      </fieldset>
+      <fieldset class="kind"><legend>게임 규칙</legend>
+        <label><input type="radio" name="rule" value="holdem" checked><span>홀덤<small>2장을 받습니다</small></span></label>
+        <label><input type="radio" name="rule" value="pineapple"><span>파인애플<small>3장을 받고 한 장 버립니다</small></span></label>
       </fieldset>
       <label class="nick">이름<input name="name" maxlength="10" autocomplete="nickname" required></label>
       <div class="row">
@@ -110,11 +114,22 @@
   <footer><button type="button" id="logout">로그아웃</button><button type="button" id="remove" class="text">계정 삭제</button></footer>
 </dialog>
 
+<dialog id="friends" aria-labelledby="friendsTitle">
+  <header><h2 id="friendsTitle">친구</h2><button type="button" data-close>닫기</button></header>
+  <form id="friendForm">
+    <label>친구 아이디<input name="name" maxlength="10" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+    <button>신청</button>
+  </form>
+  <p id="friendMsg" class="msg" role="alert"></p>
+  <div id="friendList"></div>
+  <p class="fine">친구가 되면 서로의 코인과 지금 있는 코인 방이 보이고, 그 방에 바로 참가할 수 있습니다.</p>
+</dialog>
+
 <dialog id="rank" aria-labelledby="rankTitle">
   <header><h2 id="rankTitle">코인 순위</h2><button type="button" data-close>닫기</button></header>
   <table><thead><tr><th>이름</th><th>코인</th><th>이긴 판</th></tr></thead><tbody id="rankRows"></tbody></table>
 </dialog>
-<div id="toast" role="status"></div>
+<div id="toast" role="status" popover="manual"></div>
 <noscript>자바스크립트를 켜야 게임을 할 수 있습니다.</noscript>
 </body>
 </html>

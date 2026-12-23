@@ -64,16 +64,17 @@ export function shuffledDeck() {
 }
 
 // ---------- 상태 ----------
-export function createGame({ stack = 10000, sb = 50, bb = 100, turnSec = 30 } = {}) {
+// pineapple: 3장을 받고 베팅 전에 한 장을 버린다
+export function createGame({ stack = 10000, sb = 50, bb = 100, turnSec = 30, pineapple = false } = {}) {
   return {
-    cfg: { stack, sb, bb, turnSec }, players: [], phase: 'idle', board: [], deck: [],
+    cfg: { stack, sb, bb, turnSec, pineapple }, players: [], phase: 'idle', board: [], deck: [],
     dealerSeat: -1, sbId: null, bbId: null, turn: null, turnId: 0,
     curBet: 0, minRaise: bb, runout: false, handNo: 0, result: null, log: [],
   };
 }
 
 export const find = (g, id) => g.players.find((p) => p.id === id);
-export const inPlay = (g) => STREETS.includes(g.phase);
+export const inPlay = (g) => g.phase === 'discard' || STREETS.includes(g.phase);
 const alive = (g) => g.players.filter((p) => p.inHand && !p.folded);
 const eligible = (g) => g.players.filter((p) => p.stack > 0 && !p.sitOut && !p.left);
 export const canStart = (g) => !inPlay(g) && eligible(g).length >= 2;
@@ -105,6 +106,7 @@ export function removePlayer(g, id) {
   if (inPlay(g) && p.inHand) {
     // 올인한 사람의 패는 끝까지 살아 있다. 자리는 다음 판에 비운다.
     if (!p.folded && !p.allin) foldAny(g, p);
+    else autoDiscard(g, p);
   } else g.players = g.players.filter((x) => x !== p);
 }
 
@@ -112,6 +114,7 @@ function foldAny(g, p) {
   p.folded = true;
   p.last = '폴드';
   const i = g.players.indexOf(p);
+  if (g.phase === 'discard') return settleDiscard(g);
   if (g.turn === p.id) proceed(g, i + 1);
   else if (g.turn) proceed(g, g.players.findIndex((x) => x.id === g.turn));
   else if (alive(g).length === 1) finish(g);
@@ -158,13 +161,36 @@ export function startHand(g, deck = shuffledDeck()) {
   g.sbId = small.id; g.bbId = big.id;
   put(small, sb); small.last = 'SB';
   put(big, bb); big.last = 'BB';
-  for (let r = 0; r < 2; r++) {
+  for (let r = 0; r < (g.cfg.pineapple ? 3 : 2); r++) {
     let p = dealer;
     for (let i = 0; i < list.length; i++) { p = nextSeat(g, p.seat, list); p.cards.push(g.deck.pop()); }
   }
   note(g, `— ${g.handNo}번째 판 —`);
-  proceed(g, g.players.indexOf(big) + 1);
+  if (g.cfg.pineapple) { g.phase = 'discard'; g.turnId++; } // 모두 동시에 고른다
+  else proceed(g, g.players.indexOf(big) + 1);
   return true;
+}
+
+// ---------- 한 장 버리기 ----------
+export const mustDiscard = (g, p) => g.phase === 'discard' && p.inHand && !p.folded && p.cards.length === 3;
+export function discard(g, id, c) {
+  const p = find(g, id);
+  if (!p || !mustDiscard(g, p) || !p.cards.includes(c)) return false;
+  p.cards = p.cards.filter((x) => x !== c);
+  settleDiscard(g);
+  return true;
+}
+// 시간이 지났거나 나간 사람: 페어는 남기고, 아니면 가장 낮은 카드를 버린다
+export function autoDiscard(g, p) {
+  if (!mustDiscard(g, p)) return;
+  const [a, b, c] = [...p.cards].sort((x, y) => x - y);
+  discard(g, p.id, a >> 2 === b >> 2 ? c : a);
+}
+function settleDiscard(g) {
+  if (alive(g).length === 1) return finish(g);
+  if (alive(g).some((p) => p.cards.length === 3)) return;
+  g.phase = 'preflop';
+  proceed(g, g.players.findIndex((p) => p.id === g.bbId) + 1);
 }
 
 // from 자리부터 다음 차례를 찾는다. 없으면 이번 베팅 라운드가 끝난 것이다.

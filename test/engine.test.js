@@ -158,3 +158,53 @@ test('라운드가 바뀌며 같은 사람이 연달아 차례여도 turnId가 �
   assert.equal(g.phase, 'flop'); assert.equal(g.turn, 'p2');
   assert.notEqual(g.turnId, before);
 });
+
+test('파인애플: 3장을 받고 모두 버려야 베팅이 시작된다', () => {
+  const g = game([1000, 1000, 1000], { pineapple: true });
+  E.startHand(g);
+  assert.equal(g.phase, 'discard'); assert.equal(g.turn, null);
+  assert.ok(g.players.every((p) => p.cards.length === 3));
+  assert.deepEqual(E.viewFor(g, 'p0').players[1].cards, [null, null, null]);
+  const other = g.players[1].cards[0], mine = g.players[0].cards[1];
+  assert.equal(E.discard(g, 'p0', other), false, '남의 카드는 버릴 수 없다');
+  assert.equal(E.discard(g, 'p0', mine), true);
+  assert.equal(g.players[0].cards.includes(mine), false);
+  assert.equal(E.discard(g, 'p0', g.players[0].cards[0]), false, '두 번 버릴 수 없다');
+  assert.equal(E.act(g, 'p0', 'fold'), false, '모두 고르기 전에는 베팅하지 않는다');
+  E.removePlayer(g, 'p1');
+  assert.equal(g.phase, 'discard');
+  E.discard(g, 'p2', g.players[2].cards[0]);
+  assert.equal(g.phase, 'preflop'); assert.equal(g.turn, 'p0');
+});
+
+test('파인애플: 시간이 지나면 페어는 남기고 가장 낮은 카드를 버린다', () => {
+  const g = game([1000, 1000], { pineapple: true });
+  E.startHand(g);
+  g.players[0].cards = C('Ks 2h 2d'); g.players[1].cards = C('Ks 9h 2d');
+  E.autoDiscard(g, g.players[0]); E.autoDiscard(g, g.players[1]);
+  assert.deepEqual(new Set(g.players[0].cards), new Set(C('2h 2d')));
+  assert.deepEqual(new Set(g.players[1].cards), new Set(C('Ks 9h')));
+});
+
+test('파인애플 무작위 판: 도중에 나가도 칩이 보존되고 멈추지 않는다', () => {
+  const R = (n) => Math.floor(Math.random() * n);
+  for (let t = 0; t < 1500; t++) {
+    const g = game(Array.from({ length: 2 + R(7) }, () => 1 + R(300)), { pineapple: true });
+    for (let h = 0; h < 4 && E.startHand(g); h++) {
+      const total = sum(g);
+      let guard = 0;
+      while (g.phase !== 'showdown') {
+        assert.ok(guard++ < 500, '끝나지 않는 판');
+        if (R(15) === 0) { E.removePlayer(g, g.players[R(g.players.length)].id); continue; }
+        if (g.phase === 'discard') { const p = g.players.find((x) => E.mustDiscard(g, x)); assert.ok(p, '고를 사람이 없는데 멈췄다'); E.discard(g, p.id, p.cards[R(3)]); continue; }
+        if (g.runout) { E.step(g); continue; }
+        const l = E.legal(g, g.turn), r = R(10);
+        if (r < 3 && l.canRaise) E.act(g, g.turn, 'raise', r ? l.min : l.max);
+        else if (r < 4) E.act(g, g.turn, 'fold');
+        else E.act(g, g.turn, l.call ? 'call' : 'check');
+      }
+      assert.equal(sum(g), total);
+      if (g.result.shown) assert.ok(g.players.every((p) => !p.inHand || p.folded || p.cards.length === 2));
+    }
+  }
+});

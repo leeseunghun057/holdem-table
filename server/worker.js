@@ -45,8 +45,11 @@ export default {
         case '/api/logout': return json(await bank.logout(sess));
         case '/api/password': return json(await bank.changePw(sess, String(body.pw ?? ''), String(body.next ?? ''), ip));
         case '/api/delete': return json(await bank.remove(sess, String(body.pw ?? ''), ip));
+        case '/api/friends': return json(await bank.friends(sess));
+        case '/api/friends/add': return json(await bank.addFriend(sess, String(body.name ?? '')));
+        case '/api/friends/drop': return json(await bank.dropFriend(sess, String(body.name ?? '')));
         case '/api/rooms': {
-          const stack = +body.stack, blinds = String(body.blinds), turnSec = +body.turnSec, coin = !!body.coin;
+          const stack = +body.stack, blinds = String(body.blinds), turnSec = +body.turnSec, coin = !!body.coin, pineapple = body.pineapple === true;
           if (!STACKS.includes(stack) || !BLINDS.includes(blinds) || !TURNS.includes(turnSec)) return json({ error: '방 설정이 올바르지 않습니다.' });
           const [sb, bb] = blinds.split('/').map(Number);
           if (bb * 20 > stack) return json({ error: '시작 칩은 큰 블라인드의 20배 이상이어야 합니다.' });
@@ -58,7 +61,7 @@ export default {
           const owner = user ? user.id : await guestId(body.guest);
           if (!owner) return json({ error: '잘못된 요청입니다.' });
           const code = newCode();
-          await env.ROOM.get(env.ROOM.idFromName(code)).init(code, { stack, sb, bb, turnSec }, coin, owner);
+          await env.ROOM.get(env.ROOM.idFromName(code)).init(code, { stack, sb, bb, turnSec, pineapple }, coin, owner);
           return json({ code });
         }
         default: return json({ error: '없는 주소입니다.' }, 404);

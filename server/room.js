@@ -24,7 +24,7 @@ export class Room extends DurableObject {
   }
   info() {
     const { s } = this;
-    return s ? { ok: true, coin: s.coin, stack: s.g.cfg.stack, sb: s.g.cfg.sb, bb: s.g.cfg.bb, players: s.g.players.length } : { ok: false };
+    return s ? { ok: true, coin: s.coin, stack: s.g.cfg.stack, sb: s.g.cfg.sb, bb: s.g.cfg.bb, pineapple: !!s.g.cfg.pineapple, players: s.g.players.length } : { ok: false };
   }
 
   fetch() {
@@ -68,7 +68,8 @@ export class Room extends DurableObject {
     if (m.t === 'act') {
       if (m.turnId !== s.g.turnId || !E.act(s.g, id, m.type, m.amount)) return this.tell(ws, { t: 'state', v: this.view(id) });
       p.missed = 0;
-    } else if (m.t === 'sit') { E.setSitOut(s.g, id, m.on); p.missed = 0; }
+    } else if (m.t === 'discard') { if (!E.discard(s.g, id, m.card)) return this.tell(ws, { t: 'state', v: this.view(id) }); }
+    else if (m.t === 'sit') { E.setSitOut(s.g, id, m.on); p.missed = 0; }
     else if (m.t === 'start' && id === s.owner) { s.running = true; s.nextAt = 0; return this.tick(); }
     else if (m.t === 'rebuy') { if (!(await this.rebuy(p))) return this.tell(ws, { t: 'err', text: '코인이 부족합니다. 내일 접속하면 코인을 더 받습니다.' }); }
     else if (m.t === 'leave') { for (const w of this.sockets(id)) this.end(w, 'left'); this.drop(id); }
@@ -140,6 +141,7 @@ export class Room extends DurableObject {
     const { g } = s;
     const now = Date.now();
     if (g.runout) { if (now >= s.stepAt) { E.step(g); s.stepAt = now + 1300; } }
+    else if (g.phase === 'discard') { if (now >= s.deadline + 600) for (const p of g.players) E.autoDiscard(g, p); }
     else if (g.turn && now >= s.deadline + 600) {
       const p = E.find(g, g.turn);
       p.missed = (p.missed || 0) + 1;
@@ -214,7 +216,7 @@ export class Room extends DurableObject {
     const at = [now + AWAY];
     if (s.debts.length || s.report) at.push(now + 10000);
     if (g.runout) at.push(s.stepAt);
-    else if (g.turn) at.push(s.deadline + 700);
+    else if (g.turn || g.phase === 'discard') at.push(s.deadline + 700);
     else if (s.running && E.canStart(g)) at.push(s.nextAt);
     for (const p of g.players) if (p.offAt && !p.left) at.push(p.offAt + AWAY);
     await Promise.all([this.ctx.storage.put('s', s), this.ctx.storage.setAlarm(Math.max(now + 50, Math.min(...at)))]);
@@ -227,7 +229,7 @@ export class Room extends DurableObject {
     const now = Date.now();
     Object.assign(v, {
       running: s.running, host: s.owner, coin: s.coin,
-      left: g.turn ? Math.max(0, s.deadline - now) : 0,
+      left: g.turn || g.phase === 'discard' ? Math.max(0, s.deadline - now) : 0,
       next: g.phase === 'showdown' && s.running && E.canStart(g) ? Math.max(0, s.nextAt - now) : 0,
     });
     for (const p of v.players) p.online = !E.find(g, p.id).offAt;

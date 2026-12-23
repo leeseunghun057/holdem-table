@@ -12,7 +12,11 @@ function el(tag, cls, ...kids) {
 }
 function button(text, fn, cls) { const b = el('button', cls, text); b.type = 'button'; b.onclick = fn; return b; }
 let toastTimer;
-function toast(text) { $('toast').textContent = text; $('toast').classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').classList.remove('on'), 2200); }
+function toast(text) {
+  const t = $('toast');
+  if (t.showPopover) { if (t.matches(':popover-open')) t.hidePopover(); t.showPopover(); } // 열린 창보다 위에 보이게
+  t.textContent = text; $('toast').classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').classList.remove('on'), 2200);
+}
 
 let room = null;
 let view = null;
@@ -21,6 +25,7 @@ let clock = { turnEnd: 0, nextEnd: 0 };
 let shownBoard = 0;
 let builtFor = '';
 let sent = -1;
+let picked = null; // 버리려고 고른 카드
 const isHost = () => view?.host === view?.me;
 
 // ---------- 첫 화면 ----------
@@ -50,7 +55,7 @@ async function lookUp(code) {
   if (!r.ok) { $('joinInfo').textContent = '없는 방이거나 이미 끝난 방입니다.'; return; }
   joinInfo = r;
   drawNick();
-  $('joinInfo').textContent = `${r.coin ? `코인 방, 앉을 때 ${won(r.stack)} 코인을 가져갑니다` : `연습 방, 공짜 칩 ${won(r.stack)}`}. 블라인드 ${won(r.sb)}/${won(r.bb)}, 지금 ${r.players}명.`;
+  $('joinInfo').textContent = `${r.coin ? `코인 방, 앉을 때 ${won(r.stack)} 코인을 가져갑니다` : `연습 방, 공짜 칩 ${won(r.stack)}`}. ${r.pineapple ? '파인애플(3장 받고 한 장 버리기)' : '홀덤'}, 블라인드 ${won(r.sb)}/${won(r.bb)}, 지금 ${r.players}명.`;
 }
 // 이름은 손님만 적는다. 코인 방은 아이디가 이름이다.
 function drawNick() {
@@ -65,6 +70,9 @@ function drawUser() {
   if (!me) { if (!session.get()) $('createForm').elements.kind.value = 'free'; $('resume').hidden = true; return; }
   $('userName').textContent = me.name;
   $('coins').textContent = won(me.coins);
+  $('openFriends').textContent = me.asks ? `친구 ${me.asks}` : '친구';
+  $('openFriends').classList.toggle('new', !!me.asks);
+  $('openFriends').setAttribute('aria-label', me.asks ? `친구, 받은 신청 ${me.asks}개` : '친구');
   const here = codeInUrl();
   const seats = me.seats.filter((s) => s.room !== here);
   $('resume').hidden = !seats.length;
@@ -95,7 +103,7 @@ function takeName(form) {
 
 function enter(code, name) {
   if (room) return;
-  clock = { turnEnd: 0, nextEnd: 0 }; shownBoard = 0; builtFor = ''; sent = -1;
+  clock = { turnEnd: 0, nextEnd: 0 }; shownBoard = 0; builtFor = ''; sent = -1; picked = null;
   history.replaceState(null, '', '#' + code);
   sessionStorage.setItem('ht.in', code);
   $('home').hidden = true; $('room').hidden = false;
@@ -117,7 +125,7 @@ $('createForm').onsubmit = async (e) => {
   if (!name) return;
   $('homeMsg').textContent = '';
   e.submitter.disabled = true;
-  const r = await api('/api/rooms', { coin, stack: +f.stack.value, blinds: f.blinds.value, turnSec: +f.turn.value, guest: guestKey(), name });
+  const r = await api('/api/rooms', { coin, pineapple: f.rule.value === 'pineapple', stack: +f.stack.value, blinds: f.blinds.value, turnSec: +f.turn.value, guest: guestKey(), name });
   e.submitter.disabled = false;
   if (r.error) $('homeMsg').textContent = r.error; else enter(r.code, name);
 };
@@ -189,6 +197,48 @@ $('remove').onclick = async () => {
   const r = await api('/api/delete', { pw });
   if (r.error) $('accMsg').textContent = r.error; else { signedOut(); toast('계정을 지웠습니다'); }
 };
+
+// ---------- 친구 ----------
+let friendsDrawn = '';
+async function loadFriends() {
+  const r = await api('/api/friends', {});
+  if (r.error) { $('friendMsg').textContent = r.error; return; }
+  if (me && me.asks !== r.asks.length) { me.asks = r.asks.length; drawUser(); }
+  const now = JSON.stringify(r);
+  if (now === friendsDrawn) return; // 바뀐 게 없으면 누르던 버튼을 건드리지 않는다
+  friendsDrawn = now;
+  const line = (name, sub, ...buttons) => el('li', '', el('div', '', el('b', '', name), el('small', '', sub)), ...buttons);
+  const group = (title, items) => (items.length ? [el('h3', '', title), el('ul', '', ...items)] : []);
+  $('friendList').replaceChildren(
+    ...group('받은 신청', r.asks.map((n) => line(n, '친구 신청을 보냈습니다', button('수락', () => addFriend(n), 'primary'), button('거절', () => dropFriend(n))))),
+    ...group('내 친구', r.friends.map((f) => line(f.name, `코인 ${won(f.coins)}${f.room ? ', 게임 중' : ''}`,
+      f.room ? button('참가', () => { $('friends').close(); if (codeInUrl() === f.room) home(); else location.hash = f.room; }, 'primary') : null,
+      button('삭제', () => { if (confirm(`${f.name}님을 친구에서 지울까요?`)) dropFriend(f.name); }, 'text')))),
+    ...group('보낸 신청', r.sent.map((n) => line(n, '수락을 기다리는 중', button('취소', () => dropFriend(n), 'text')))),
+    ...(r.friends.length + r.asks.length + r.sent.length ? [] : [el('p', 'fine', '아직 친구가 없습니다. 아이디를 적어 신청해 보세요.')]));
+}
+async function addFriend(name) {
+  $('friendMsg').textContent = '';
+  const r = await api('/api/friends/add', { name });
+  if (r.error) { if ($('friends').open) $('friendMsg').textContent = r.error; else toast(r.error); return false; }
+  toast(r.ok ? `${r.name}님과 친구가 되었습니다` : `${r.name}님에게 신청했습니다`);
+  if ($('friends').open) loadFriends();
+  return true;
+}
+async function dropFriend(name) {
+  $('friendMsg').textContent = '';
+  const r = await api('/api/friends/drop', { name });
+  if (r.error) $('friendMsg').textContent = r.error; else loadFriends();
+}
+$('openFriends').onclick = () => {
+  friendsDrawn = ''; $('friendList').replaceChildren(); $('friendMsg').textContent = ''; $('friendForm').reset();
+  $('friends').showModal();
+  loadFriends();
+};
+$('friendForm').onsubmit = async (e) => { e.preventDefault(); if (await addFriend(e.target.elements.name.value)) e.target.reset(); };
+setInterval(() => { if ($('friends').open && !document.hidden) loadFriends(); }, 10000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !room && me) refresh(); });
+
 $('openRank').onclick = async () => {
   $('rankRows').replaceChildren();
   $('rank').showModal();
@@ -249,11 +299,13 @@ const winCards = (v) => { // 이긴 사람들의 족보를 이루는 카드
   if (!v.result?.shown) return null;
   return new Set(Object.keys(v.result.wins).flatMap((id) => v.result.hands[id]?.cards || []));
 };
+const choosing = (p, v) => v.phase === 'discard' && p.inHand && !p.folded && p.cards.length === 3;
 function stateText(p, v) {
   if (v.phase === 'showdown' && v.result?.wins[p.id]) return `+${won(v.result.wins[p.id])}`;
   if (p.left) return '나감';
   if (!p.online) return '연결 끊김';
   if (p.inHand && v.phase === 'showdown' && v.result?.hands[p.id]) return v.result.hands[p.id].name;
+  if (v.phase === 'discard' && p.inHand && !p.folded) return choosing(p, v) ? (p.bet ? '' : '고르는 중') : '버림';
   if (p.inHand && v.phase !== 'idle') return p.last;
   if (!p.stack) return '칩 없음';
   return p.sitOut ? '쉬는 중' : v.phase === 'idle' ? '' : '다음 판부터';
@@ -270,7 +322,7 @@ function render() {
   const best = winCards(v);
   const cls = (c) => (best ? (best.has(c) ? 'best' : 'off') : '');
 
-  $('info').replaceChildren(el('span', '', `${v.coin ? '코인 방' : '연습 방'} ${won(v.cfg.sb)}/${won(v.cfg.bb)}`), ' ', el('span', '', v.handNo ? `${v.handNo}번째 판` : ''));
+  $('info').replaceChildren(el('span', '', `${v.coin ? '코인 방' : '연습 방'}${v.cfg.pineapple ? ' 파인애플' : ''} ${won(v.cfg.sb)}/${won(v.cfg.bb)}`), ' ', el('span', '', v.handNo ? `${v.handNo}번째 판` : ''));
   $('pot').textContent = v.pot ? `팟 ${won(v.pot)}` : '';
 
   const i = v.players.indexOf(mine);
@@ -279,7 +331,7 @@ function render() {
     const spot = LAYOUT[others.length][k];
     const [x, y] = SPOT[spot];
     const open = p.cards.some((c) => c !== null);
-    const cards = p.cards.length && p.inHand && !p.folded ? el('div', `cards${open ? ' open' : ''}`, ...p.cards.map((c) => card(c, cls(c)))) : null;
+    const cards = p.cards.length && p.inHand && !p.folded ? el('div', `cards${open ? ' open' : ''}${p.cards.length > 2 ? ' three' : ''}`, ...p.cards.map((c) => card(c, cls(c)))) : null;
     const s = el('div', `seat ${spot}${cards ? ' has' : ''}${open ? ' show' : ''}${outOf(p, v) ? ' out' : ''}${v.turn === p.id ? ' turn' : ''}${v.phase === 'showdown' && v.result.wins[p.id] ? ' win' : ''}`,
       el('div', 'name', el('span', '', p.name), mark(p, v)), el('div', `stack${p.stack > 99999 ? ' long' : ''}`, won(p.stack)), el('div', 'last', betOf(p, v), stateText(p, v)), cards,
       v.turn === p.id ? el('div', 'timer') : null);
@@ -297,20 +349,31 @@ function render() {
 
   // 내 자리
   const h = $('hero');
-  h.className = `hero${v.turn === mine.id ? ' turn' : ''}`;
+  const pick = choosing(mine, v);
+  const myTurn = v.turn === mine.id || pick;
+  if (!pick || !mine.cards.includes(picked)) picked = null;
+  h.className = `hero${myTurn ? ' turn' : ''}`;
   let hand = '';
   if (mine.cards.length && !mine.folded) {
-    hand = v.board.length >= 3 ? evaluate([...mine.cards, ...v.board]).name : mine.cards[0] >> 2 === mine.cards[1] >> 2 ? HAND_NAMES[1] : HAND_NAMES[0];
+    hand = pick ? '' : v.board.length >= 3 ? evaluate([...mine.cards, ...v.board]).name : mine.cards[0] >> 2 === mine.cards[1] >> 2 ? HAND_NAMES[1] : HAND_NAMES[0];
   }
+  const refocus = pick && h.contains(document.activeElement) ? picked : null;
+  const pickCard = (c) => {
+    const b = button('', () => { picked = c; builtFor = ''; render(); }, 'pick');
+    b.append(card(c, c === picked ? 'off' : ''));
+    b.setAttribute('aria-pressed', c === picked);
+    return b;
+  };
   h.replaceChildren(
-    el('div', 'cards', ...(mine.cards.length ? mine.cards.map((c) => card(c, mine.folded ? 'off' : cls(c))) : [el('div', 'card slot'), el('div', 'card slot')])),
+    el('div', 'cards', ...(pick ? mine.cards.map(pickCard) : mine.cards.length ? mine.cards.map((c) => card(c, mine.folded ? 'off' : cls(c))) : [el('div', 'card slot'), el('div', 'card slot')])),
     el('div', 'who', el('div', 'name', el('span', '', mine.name), mark(mine, v)), el('div', 'hand', hand)),
     el('div', 'right', el('strong', '', won(mine.stack)), betOf(mine, v), el('span', '', v.result?.hands[mine.id] && !v.result.wins[mine.id] ? '' : stateText(mine, v))),
-    v.turn === mine.id ? el('div', 'timer') : '');
+    myTurn ? el('div', 'timer') : '');
+  if (refocus !== null) h.querySelector('[aria-pressed=true]')?.focus();
 
   renderActions(v, mine);
   if ($('sheet').open) renderSheet();
-  document.title = v.turn === mine.id ? '내 차례 — 홀덤 테이블' : '홀덤 테이블';
+  document.title = myTurn ? '내 차례 — 홀덤 테이블' : '홀덤 테이블';
   tick();
 }
 
@@ -326,6 +389,7 @@ function statusText(v) {
     if (v.players.length < 2) return isHost() ? '초대 링크를 보내 친구를 부르세요.' : '다른 사람을 기다리는 중';
     return isHost() && !v.running ? `${v.players.length}명이 앉았습니다.` : '방장이 시작하기를 기다리는 중';
   }
+  if (v.phase === 'discard') return choosing(v.players.find((p) => p.id === v.me), v) ? '버릴 카드를 고르세요' : '다른 사람이 고르는 중';
   if (!v.turn) return '올인, 남은 카드를 엽니다';
   return v.turn === v.me ? '내 차례' : `${name(v.turn)} 차례`;
 }
@@ -338,11 +402,12 @@ function tick() {
   if ($('status').textContent !== text) $('status').textContent = text;
   $('start').hidden = !(isHost() && !v.running && v.players.length > 1);
   $('bigInvite').hidden = v.phase !== 'idle';
-  const until = v.turn ? clock.turnEnd : v.phase === 'showdown' ? clock.nextEnd : 0;
+  const timed = v.turn || v.phase === 'discard';
+  const until = timed ? clock.turnEnd : v.phase === 'showdown' ? clock.nextEnd : 0;
   const secs = until ? `${Math.max(0, Math.ceil((until - Date.now()) / 1000))}` : '';
-  const count = secs && (v.turn ? secs : `다음 판 ${secs}`);
+  const count = secs && (timed ? secs : `다음 판 ${secs}`);
   if ($('count').textContent !== count) $('count').textContent = count;
-  $('table').classList.toggle('mine', v.turn === v.me);
+  $('table').classList.toggle('mine', v.turn === v.me || $('hero').classList.contains('turn'));
   const left = Math.max(0, clock.turnEnd - Date.now());
   for (const t of document.querySelectorAll('.timer')) {
     t.style.transform = `scaleX(${left / (v.cfg.turnSec * 1000)})`;
@@ -356,11 +421,19 @@ function renderActions(v, mine) {
   const l = v.legal;
   const broke = !mine.stack && !(mine.inHand && v.phase !== 'showdown' && v.phase !== 'idle');
   const recent = v.phase === 'idle' ? [] : v.log.slice(-3);
-  const key = l ? `t${v.turnId}` : broke ? 'rebuy' : mine.sitOut ? 'sit' : `log${recent.join('|')}`;
+  const pick = choosing(mine, v);
+  const key = pick ? `d${v.handNo}/${picked}` : l ? `t${v.turnId}` : broke ? 'rebuy' : mine.sitOut ? 'sit' : `log${recent.join('|')}`;
   if (key === builtFor) return; // 고르던 금액이 지워지지 않게 차례가 바뀔 때만 새로 만든다
   builtFor = key;
   box.replaceChildren();
   if (broke) return box.append(el('div', 'main', button(v.coin ? `코인 ${won(v.cfg.stack)} 더 가져오기` : `칩 ${won(v.cfg.stack)} 다시 받기`, () => room.send({ t: 'rebuy' }), 'primary')));
+  if (pick) {
+    if (picked === null) navigator.vibrate?.(80);
+    const c = picked;
+    const go = button(c === null ? '버릴 카드를 누르세요' : `${SUIT[c & 3]}\uFE0E ${RANK[c >> 2]} 버리기`, () => { go.disabled = true; room.send({ t: 'discard', card: c }); }, 'primary');
+    go.disabled = c === null;
+    return box.append(el('div', 'main', go));
+  }
   if (!l) {
     if (mine.sitOut) box.append(el('div', 'main', button('다시 참여하기', () => room.send({ t: 'sit', on: false }), 'primary')));
     else box.append(el('ol', 'recent', ...recent.map((t) => el('li', '', t))));
@@ -391,7 +464,13 @@ function renderActions(v, mine) {
     num.oninput = () => { range.value = amount(); label(); };
     num.onblur = () => set(+num.value);
     const potBet = (f) => v.curBet + f * (v.pot + l.call);
-    box.append(el('div', 'size', el('div', 'presets', button('최소', () => set(l.min)), button('½팟', () => set(potBet(0.5))), button('팟', () => set(potBet(1))), button('올인', () => set(l.max))), range, num));
+    // 금액 고르기 두 가지: 슬라이더, 또는 누를 때마다 더하는 버튼. 고른 방식은 기억한다.
+    const slide = el('div', 'size', el('div', 'presets', button('최소', () => set(l.min)), button('½팟', () => set(potBet(0.5))), button('팟', () => set(potBet(1))), button('올인', () => set(l.max))), range, num);
+    const tap = el('div', 'size', el('div', 'presets wide', button('최소', () => set(l.min)), ...[10, 100, 1000].map((n) => button(`+${won(n)}`, () => set(amount() + n))), button('올인', () => set(l.max))));
+    const swap = button('', () => { localStorage.setItem('ht.bet', slide.hidden ? 'slide' : 'tap'); mode(); }, 'text swap');
+    const mode = () => { const t = localStorage.getItem('ht.bet') === 'tap'; slide.hidden = t; tap.hidden = !t; swap.textContent = t ? '슬라이더로 고르기' : '버튼으로 고르기'; };
+    mode();
+    box.append(swap, slide, tap);
     main.append(go);
     label();
   }
@@ -405,7 +484,10 @@ function renderSheet() {
     const net = p.stack + (v.phase === 'showdown' ? 0 : p.total) - p.buyin;
     const kick = isHost() && p.id !== v.me && !p.left
       ? button('내보내기', () => { if (confirm(`${p.name}님을 내보낼까요? 이 방에 다시 들어올 수 없습니다.`)) room.send({ t: 'kick', id: p.id }); }) : '';
-    return el('tr', '', el('td', '', p.name), el('td', '', won(p.stack)), el('td', '', (net > 0 ? '+' : '') + won(net)), el('td', '', kick));
+    const friend = me && p.id !== v.me && p.id.startsWith('u') // 계정 이름에는 빈칸이 없다(뒤에 붙은 번호는 방에서 단 것)
+      ? button('친구+', async (e) => { const b = e.target; b.disabled = true; await addFriend(p.name.split(' ')[0]); b.disabled = false; }) : '';
+    if (friend) friend.setAttribute('aria-label', `${p.name}님에게 친구 신청`);
+    return el('tr', '', el('td', '', p.name), el('td', '', won(p.stack)), el('td', '', (net > 0 ? '+' : '') + won(net)), el('td', '', friend, kick));
   }));
   $('log').replaceChildren(...[...v.log].reverse().map((t) => el('li', '', t)));
   $('sit').textContent = v.players.find((p) => p.id === v.me)?.sitOut ? '다시 참여하기' : '다음 판부터 쉬기';

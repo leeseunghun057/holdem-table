@@ -26,6 +26,8 @@ export class Bank extends DurableObject {
       CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, uid INTEGER, exp INTEGER);
       CREATE TABLE IF NOT EXISTS seats(seat TEXT PRIMARY KEY, uid INTEGER, room TEXT, amount INTEGER, hand INTEGER DEFAULT 0);
       CREATE INDEX IF NOT EXISTS seats_uid ON seats(uid);
+      CREATE TABLE IF NOT EXISTS friends(a INTEGER, b INTEGER, ok INTEGER DEFAULT 0, PRIMARY KEY(a, b));
+      CREATE INDEX IF NOT EXISTS friends_b ON friends(b);
       CREATE TABLE IF NOT EXISTS limits(k TEXT PRIMARY KEY, n INTEGER, exp INTEGER);
       CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);`);
     this.sql.exec('INSERT OR IGNORE INTO meta VALUES(?, ?)', 'pepper', random(16));
@@ -55,7 +57,7 @@ export class Bank extends DurableObject {
   profile(id) {
     const u = this.row('SELECT * FROM users WHERE id = ?', id);
     const seats = this.sql.exec('SELECT room, amount FROM seats WHERE uid = ?', id).toArray();
-    return { name: u.name, coins: u.coins, hands: u.hands, wins: u.wins, best: u.best, seats };
+    return { name: u.name, coins: u.coins, hands: u.hands, wins: u.wins, best: u.best, seats, asks: this.links(id).filter((f) => !f.ok && !f.mine).length };
   }
 
   async signup(name, pw, ip) {
@@ -119,12 +121,55 @@ export class Bank extends DurableObject {
     if (error) return { error };
     if (this.row('SELECT 1 FROM seats WHERE uid = ?', u.id)) return { error: '앉아 있는 방에서 나온 뒤에 지울 수 있습니다.' };
     this.sql.exec('DELETE FROM sessions WHERE uid = ?', u.id);
+    this.sql.exec('DELETE FROM friends WHERE a = ? OR b = ?', u.id, u.id);
     this.sql.exec('DELETE FROM users WHERE id = ?', u.id);
     return {};
   }
   rank() {
     return { rank: this.sql.exec(`SELECT name, hands, wins, coins + COALESCE((SELECT SUM(amount) FROM seats WHERE uid = users.id), 0) AS coins
       FROM users ORDER BY coins + COALESCE((SELECT SUM(amount) FROM seats WHERE uid = users.id), 0) DESC, id LIMIT 20`).toArray() };
+  }
+
+  // ---------- 친구 ----------
+  // 한 쌍에 한 줄: a가 신청하고 b가 받는다. ok가 1이면 친구다.
+  links(id) {
+    return this.sql.exec(`SELECT u.id, u.name, u.coins, f.ok, f.a = ? AS mine, (SELECT room FROM seats WHERE uid = u.id LIMIT 1) AS room
+      FROM friends f JOIN users u ON u.id = CASE WHEN f.a = ? THEN f.b ELSE f.a END WHERE f.a = ? OR f.b = ? ORDER BY u.key`, id, id, id, id).toArray();
+  }
+  // 있는 방과 코인은 서로 친구가 된 사람에게만 보인다
+  async friends(sess) {
+    const u = await this.user(sess);
+    if (!u) return { error: '다시 로그인해 주세요.' };
+    const all = this.links(u.id);
+    return {
+      friends: all.filter((f) => f.ok).map(({ name, coins, room }) => ({ name, coins, room })),
+      asks: all.filter((f) => !f.ok && !f.mine).map((f) => f.name),
+      sent: all.filter((f) => !f.ok && f.mine).map((f) => f.name),
+    };
+  }
+  async addFriend(sess, name) {
+    const u = await this.user(sess);
+    if (!u) return { error: '다시 로그인해 주세요.' };
+    if (!(await this.allow('friend', String(u.id), 60, 3600))) return { error: '신청이 너무 많습니다. 잠시 뒤에 다시 해 주세요.' };
+    const t = this.row('SELECT id, name FROM users WHERE key = ?', name.normalize('NFC').trim().toLowerCase());
+    if (!t) return { error: '없는 아이디입니다.' };
+    if (t.id === u.id) return { error: '내 아이디입니다.' };
+    const mine = this.links(u.id);
+    const old = mine.find((f) => f.id === t.id);
+    if (old?.ok) return { error: '이미 친구입니다.' };
+    if (old?.mine) return { error: '이미 신청했습니다. 상대가 수락하면 친구가 됩니다.' };
+    if (old) { this.sql.exec('UPDATE friends SET ok = 1 WHERE a = ? AND b = ?', t.id, u.id); return { name: t.name, ok: true }; }
+    if (mine.length >= 100 || this.links(t.id).length >= 100) return { error: '친구와 신청은 100명까지입니다.' };
+    this.sql.exec('INSERT INTO friends(a, b) VALUES(?, ?)', u.id, t.id);
+    return { name: t.name, ok: false };
+  }
+  // 삭제, 거절, 신청 취소가 모두 같은 일이다
+  async dropFriend(sess, name) {
+    const u = await this.user(sess);
+    if (!u) return { error: '다시 로그인해 주세요.' };
+    const t = this.row('SELECT id FROM users WHERE key = ?', name.normalize('NFC').trim().toLowerCase());
+    if (t) this.sql.exec('DELETE FROM friends WHERE (a = ? AND b = ?) OR (a = ? AND b = ?)', u.id, t.id, t.id, u.id);
+    return {};
   }
 
   // ---------- 방(Room)만 부른다 ----------
