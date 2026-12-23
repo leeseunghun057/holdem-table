@@ -2,5 +2,13 @@
   "name": "poker",
   "private": true,
   "type": "module",
-  "scripts": { "test": "node --test" }
+  "scripts": {
+    "test": "node --test",
+    "dev:server": "wrangler dev --port 8787 --var DEV:1",
+    "test:server": "node tools/check-server.mjs",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.172.1"
+  }
 }

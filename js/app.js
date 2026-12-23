@@ -1,7 +1,6 @@
-// 화면. 방(Host/Guest)이 주는 상태를 그리고 버튼을 행동으로 바꾼다. 글자는 모두 textContent로만 넣는다.
+// 화면. 서버가 주는 상태를 그리고 버튼을 행동으로 바꾼다. 글자는 모두 textContent로만 넣는다.
 import { evaluate, HAND_NAMES } from './engine.js';
-import { loadIdentity, newCode, cleanCode } from './net.js';
-import { Host, Guest, savedRoom, cleanName } from './room.js';
+import { Room, api, session, guestKey, cleanCode, cleanName } from './net.js';
 
 const $ = (id) => document.getElementById(id);
 const won = (n) => n.toLocaleString('ko-KR');
@@ -17,13 +16,16 @@ function toast(text) { $('toast').textContent = text; $('toast').classList.add('
 
 let room = null;
 let view = null;
-let clock = { rev: null, turnEnd: 0, nextEnd: 0 };
+let me = null; // 로그인한 계정
+let clock = { turnEnd: 0, nextEnd: 0 };
 let shownBoard = 0;
 let builtFor = '';
 let sent = -1;
+const isHost = () => view?.host === view?.me;
 
 // ---------- 첫 화면 ----------
 const codeInUrl = () => cleanCode(location.hash.slice(1));
+let joinInfo = null;
 function home(message = '') {
   room = view = null;
   $('room').hidden = true; $('home').hidden = false;
@@ -31,65 +33,101 @@ function home(message = '') {
   document.title = '홀덤 테이블';
   $('homeMsg').textContent = message;
   const code = codeInUrl();
+  joinInfo = null;
   $('joinForm').hidden = !code;
-  $('createForm').hidden = !!code;
-  $('codeForm').hidden = !!code;
+  $('createForm').hidden = $('codeForm').hidden = !!code;
   $('joinCode').textContent = code || '';
-  for (const i of document.querySelectorAll('input[name=name]')) i.value = localStorage.getItem('ht.name') || '';
+  for (const i of document.querySelectorAll('.nick input')) i.value = localStorage.getItem('ht.name') || '';
+  drawUser();
+  if (code) lookUp(code);
+}
+async function lookUp(code) {
+  joinInfo = null;
+  $('joinInfo').textContent = '';
+  const r = await api('/api/rooms/' + code);
+  if (codeInUrl() !== code || room) return;
+  if (r.error) { $('homeMsg').textContent = r.error; return; }
+  if (!r.ok) { $('joinInfo').textContent = '없는 방이거나 이미 끝난 방입니다.'; return; }
+  joinInfo = r;
+  drawNick();
+  $('joinInfo').textContent = `${r.coin ? `코인 방, 앉을 때 ${won(r.stack)} 코인을 가져갑니다` : `연습 방, 공짜 칩 ${won(r.stack)}`}. 블라인드 ${won(r.sb)}/${won(r.bb)}, 지금 ${r.players}명.`;
+}
+// 이름은 손님만 적는다. 코인 방은 아이디가 이름이다.
+function drawNick() {
+  for (const n of document.querySelectorAll('.nick')) {
+    n.hidden = !!me || (n.closest('form').id === 'joinForm' && !!joinInfo?.coin);
+    n.querySelector('input').required = !n.hidden;
+  }
+}
+function drawUser() {
+  $('guestBox').hidden = !!me; $('userBox').hidden = !me;
+  drawNick();
+  if (!me) { if (!session.get()) $('createForm').elements.kind.value = 'free'; $('resume').hidden = true; return; }
+  $('userName').textContent = me.name;
+  $('coins').textContent = won(me.coins);
+  const here = codeInUrl();
+  const seats = me.seats.filter((s) => s.room !== here);
+  $('resume').hidden = !seats.length;
+  $('resume').replaceChildren(...seats.map((s) => el('p', '', `${s.room} 방에 ${won(s.amount)} 코인이 있습니다. `, button('돌아가기', () => { location.hash = s.room; }))));
+}
+async function refresh() {
+  if (!session.get()) { me = null; return drawUser(); }
+  const r = await api('/api/me', {});
+  if (r.offline) return drawUser();
+  signedIn(r);
+}
+function signedIn(r) {
+  if (r.sess) session.set(r.sess);
+  const first = !me;
+  me = r.me ?? null;
+  if (!me) session.set(null);
+  else if (first) $('createForm').elements.kind.value = 'coin';
+  if (r.bonus) toast(`코인 ${won(r.bonus)}개를 받았습니다`);
+  drawUser();
 }
 function takeName(form) {
+  if (me) return me.name;
   const name = cleanName(form.elements.name.value);
   if (!name) { $('homeMsg').textContent = '이름을 적어 주세요.'; return null; }
   localStorage.setItem('ht.name', name);
   return name;
 }
 
-// 같은 방을 한 브라우저의 두 탭에서 열면 상태가 엉킨다. 탭 하나만 허용한다.
-function lock(code) {
-  if (!navigator.locks) return Promise.resolve(() => {});
-  return new Promise((ok) => {
-    navigator.locks.request('ht.' + code, { ifAvailable: true }, (l) => {
-      if (!l) { ok(null); return undefined; }
-      return new Promise((release) => ok(release));
-    });
-  });
-}
-let unlock = null;
-
-async function enter(code, name, cfg) {
+function enter(code, name) {
   if (room) return;
-  unlock = await lock(code);
-  if (!unlock) return home('이 방이 다른 탭에 열려 있습니다. 그 탭에서 이어 하세요.');
-  clock = { rev: null, turnEnd: 0, nextEnd: 0 }; shownBoard = 0; builtFor = ''; sent = -1;
+  clock = { turnEnd: 0, nextEnd: 0 }; shownBoard = 0; builtFor = ''; sent = -1;
   history.replaceState(null, '', '#' + code);
   sessionStorage.setItem('ht.in', code);
   $('home').hidden = true; $('room').hidden = false;
   $('code').textContent = `${code.slice(0, 4)} ${code.slice(4)}`;
-  $('seats').replaceChildren(); $('hero').replaceChildren(); $('actions').replaceChildren(); $('board').replaceChildren();
-  $('pot').textContent = ''; $('info').textContent = ''; $('start').hidden = true;
+  for (const id of ['seats', 'hero', 'actions', 'board', 'info']) $(id).replaceChildren();
+  $('pot').textContent = $('count').textContent = '';
+  $('start').hidden = $('bigInvite').hidden = $('banner').hidden = true;
   $('status').textContent = '연결하는 중';
-  const ui = { onView, onWait, onEnd };
-  try {
-    const me = await loadIdentity();
-    const saved = savedRoom(code);
-    room = cfg || saved ? await Host.open({ code, me, name, cfg, saved, ui }) : await Guest.open({ code, me, name, ui });
-  } catch (e) {
-    console.error(e);
-    unlock(); sessionStorage.removeItem('ht.in');
-    return home('방을 열지 못했습니다. 최신 브라우저에서 다시 열어 주세요.');
-  }
-  room.show(); // 여는 동안 온 신호는 무시했으니 지금 한 번 그린다
+  room = new Room(code, name, { onView, onDown, onEnd, onError: toast });
   keepAwake();
 }
 
-$('createForm').onsubmit = (e) => {
+$('createForm').onsubmit = async (e) => {
   e.preventDefault();
-  const f = e.target, name = takeName(f);
+  const f = e.target.elements;
+  const coin = f.kind.value === 'coin';
+  if (coin && !me) return openAuth('signup');
+  const name = takeName(e.target);
   if (!name) return;
-  const [sb, bb] = f.elements.blinds.value.split('/').map(Number);
-  enter(newCode(), name, { stack: +f.elements.stack.value, sb, bb, turnSec: +f.elements.turn.value });
+  $('homeMsg').textContent = '';
+  e.submitter.disabled = true;
+  const r = await api('/api/rooms', { coin, stack: +f.stack.value, blinds: f.blinds.value, turnSec: +f.turn.value, guest: guestKey(), name });
+  e.submitter.disabled = false;
+  if (r.error) $('homeMsg').textContent = r.error; else enter(r.code, name);
 };
-$('joinForm').onsubmit = (e) => { e.preventDefault(); const name = takeName(e.target); if (name) enter(codeInUrl(), name); };
+for (const r of document.querySelectorAll('input[name=kind]')) r.onchange = () => { if (r.value === 'coin' && !me) openAuth('signup'); };
+$('joinForm').onsubmit = (e) => {
+  e.preventDefault();
+  if (joinInfo?.coin && !me) return openAuth('signup');
+  const name = takeName(e.target);
+  if (name) enter(codeInUrl(), name);
+};
 $('codeForm').onsubmit = (e) => {
   e.preventDefault();
   const code = cleanCode(e.target.elements.code.value);
@@ -98,27 +136,96 @@ $('codeForm').onsubmit = (e) => {
 $('toCreate').onclick = () => { history.replaceState(null, '', location.pathname + location.search); home(); };
 addEventListener('hashchange', () => { if (!room) home(); });
 
-// 방장·참가자 휴대폰 화면이 꺼지면 연결이 끊기므로 켜 둔다
+// ---------- 계정 ----------
+for (const b of document.querySelectorAll('[data-close]')) b.onclick = () => b.closest('dialog').close();
+for (const d of document.querySelectorAll('dialog')) d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
+let authMode = 'login';
+function openAuth(mode) {
+  authMode = mode;
+  const up = mode === 'signup';
+  $('authTitle').textContent = $('authGo').textContent = up ? '가입' : '로그인';
+  $('authSwap').textContent = up ? '이미 계정이 있습니다' : '계정이 없습니다';
+  $('authHint').textContent = up ? '아이디는 한글·영문·숫자 2~10자이고 게임에서 이름으로 보입니다. 비밀번호는 8자 이상입니다. 이메일을 받지 않으므로 잊으면 되찾을 수 없습니다.' : '';
+  $('authForm').elements.pw.autocomplete = up ? 'new-password' : 'current-password';
+  $('authMsg').textContent = '';
+  if (!$('auth').open) $('auth').showModal();
+}
+$('openAuth').onclick = () => openAuth('login');
+$('authSwap').onclick = () => openAuth(authMode === 'login' ? 'signup' : 'login');
+$('auth').onclose = () => { $('authForm').elements.pw.value = ''; if (!me) $('createForm').elements.kind.value = 'free'; };
+$('authForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target.elements;
+  $('authMsg').textContent = '';
+  $('authGo').disabled = true;
+  const r = await api('/api/' + authMode, { name: f.name.value, pw: f.pw.value });
+  $('authGo').disabled = false;
+  if (r.error) { $('authMsg').textContent = r.error; return; }
+  me = null;
+  signedIn(r);
+  $('auth').close();
+};
+$('openAccount').onclick = () => {
+  $('accName').textContent = me.name;
+  const inRooms = me.seats.reduce((n, s) => n + s.amount, 0);
+  const rows = [['코인', won(me.coins)], ...(inRooms ? [['방에 가져간 코인', won(inRooms)]] : []), ['참가한 판', won(me.hands)], ['이긴 판', me.hands ? `${won(me.wins)} (${Math.round((me.wins / me.hands) * 100)}%)` : '0'], ['가장 크게 딴 팟', won(me.best)]];
+  $('stats').replaceChildren(...rows.map(([k, v]) => el('div', '', el('dt', '', k), el('dd', '', v))));
+  $('accMsg').textContent = ''; $('pwForm').reset();
+  $('account').showModal();
+};
+$('pwForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target.elements;
+  const r = await api('/api/password', { pw: f.pw.value, next: f.next.value });
+  if (r.error) { $('accMsg').textContent = r.error; return; }
+  session.set(r.sess); $('account').close(); toast('비밀번호를 바꿨습니다');
+};
+function signedOut() { session.set(null); me = null; $('account').close(); home(); }
+$('logout').onclick = async () => { await api('/api/logout', {}); signedOut(); };
+$('remove').onclick = async () => {
+  const pw = $('pwForm').elements.pw.value;
+  if (!pw) { $('accMsg').textContent = '계정을 지우려면 위에 지금 비밀번호를 적어 주세요.'; return; }
+  if (!confirm('계정과 코인, 전적이 모두 지워지고 되돌릴 수 없습니다. 지울까요?')) return;
+  const r = await api('/api/delete', { pw });
+  if (r.error) $('accMsg').textContent = r.error; else { signedOut(); toast('계정을 지웠습니다'); }
+};
+$('openRank').onclick = async () => {
+  $('rankRows').replaceChildren();
+  $('rank').showModal();
+  const r = await api('/api/rank');
+  if (r.error) { $('rankRows').append(el('tr', '', el('td', '', r.error))); return; }
+  $('rankRows').replaceChildren(...r.rank.map((u, i) => el('tr', u.name === me?.name ? 'self' : '', el('td', '', el('span', 'no', `${i + 1}`), u.name), el('td', '', won(u.coins)), el('td', '', won(u.wins)))));
+};
+
+// 게임 중 휴대폰 화면이 꺼지면 연결이 끊기므로 켜 둔다
 async function keepAwake() { try { if (room && !document.hidden) await navigator.wakeLock?.request('screen'); } catch { /* 지원 안 함 */ } }
 document.addEventListener('visibilitychange', keepAwake);
 
 // ---------- 방에서 오는 신호 ----------
-function onWait({ links, hostOk }) {
-  if (view || !room) return;
-  $('status').textContent = !links ? '연결하는 중' : hostOk ? '방장을 찾는 중' : '방장이 응답하지 않습니다. 방장이 방을 열어 두었는지 확인하세요.';
+function onDown() {
+  if (!view) { $('status').textContent = '서버에 연결하는 중'; return; }
+  $('banner').textContent = '연결이 끊겼습니다. 다시 연결하는 중입니다.';
+  $('banner').hidden = false;
 }
-function onEnd(why) {
-  unlock?.(); sessionStorage.removeItem('ht.in');
-  history.replaceState(null, '', location.pathname + location.search);
-  home({ full: '자리가 모두 찼습니다(최대 8명).', kicked: '방장이 자리를 비우게 했습니다.', bye: '방장이 방을 닫았습니다.' }[why]);
+async function onEnd(why) {
+  const midHand = view?.coin && view.phase !== 'idle' && view.phase !== 'showdown' && view.players.find((p) => p.id === view.me)?.inHand;
+  sessionStorage.removeItem('ht.in');
+  if (why !== 'login') history.replaceState(null, '', location.pathname + location.search);
+  home({
+    full: '자리가 모두 찼습니다(최대 8명).', kicked: '방장이 자리를 비우게 했습니다.', none: '없는 방이거나 이미 끝난 방입니다.',
+    poor: '코인이 부족합니다. 매일 처음 접속하면 2,000 코인을 받고, 연습 방은 코인 없이 할 수 있습니다.', login: '코인 방입니다. 로그인하면 앉을 수 있습니다.',
+    left: midHand ? '남은 코인은 이번 판이 끝나면 저장됩니다.' : '',
+  }[why] ?? '');
+  if (why === 'login') openAuth('login');
+  await new Promise((ok) => setTimeout(ok, 400)); // 정산이 끝날 틈을 준다
+  if (!room) refresh();
 }
-function onView(v, info, rev) {
-  if (!room || $('room').hidden) return;
+function onView(v, back) {
+  if (!room) return;
   view = v;
-  if (rev === undefined || rev !== clock.rev) clock = { rev, turnEnd: Date.now() + v.left, nextEnd: v.next ? Date.now() + v.next : 0 };
-  const b = $('banner');
-  b.textContent = !info.links ? '인터넷 연결이 끊겼습니다. 다시 연결하는 중입니다.' : !info.hostOk ? '방장과 연결이 끊겼습니다. 방장이 돌아오면 이어집니다.' : '';
-  b.hidden = !b.textContent;
+  if (back) { sent = -1; builtFor = ''; } // 끊긴 사이 보낸 행동은 사라졌을 수 있으니 다시 고르게 한다
+  clock = { turnEnd: Date.now() + v.left, nextEnd: v.next ? Date.now() + v.next : 0 };
+  $('banner').hidden = true;
   render();
 }
 
@@ -158,15 +265,15 @@ const mark = (p, v) => (v.handNo && p.seat === v.dealerSeat && p.inHand ? Object
 
 function render() {
   const v = view;
-  const me = v.players.find((p) => p.id === v.me);
-  if (!me) return;
+  const mine = v.players.find((p) => p.id === v.me);
+  if (!mine) return;
   const best = winCards(v);
   const cls = (c) => (best ? (best.has(c) ? 'best' : 'off') : '');
 
-  $('info').replaceChildren(el('span', '', `블라인드 ${won(v.cfg.sb)}/${won(v.cfg.bb)}`), ' ', el('span', '', v.handNo ? `${v.handNo}번째 판` : ''));
+  $('info').replaceChildren(el('span', '', `${v.coin ? '코인 방' : '연습 방'} ${won(v.cfg.sb)}/${won(v.cfg.bb)}`), ' ', el('span', '', v.handNo ? `${v.handNo}번째 판` : ''));
   $('pot').textContent = v.pot ? `팟 ${won(v.pot)}` : '';
 
-  const i = v.players.indexOf(me);
+  const i = v.players.indexOf(mine);
   const others = [...v.players.slice(i + 1), ...v.players.slice(0, i)];
   $('seats').replaceChildren(...others.map((p, k) => {
     const spot = LAYOUT[others.length][k];
@@ -190,20 +297,20 @@ function render() {
 
   // 내 자리
   const h = $('hero');
-  h.className = `hero${v.turn === me.id ? ' turn' : ''}`;
+  h.className = `hero${v.turn === mine.id ? ' turn' : ''}`;
   let hand = '';
-  if (me.cards.length && !me.folded) {
-    hand = v.board.length >= 3 ? evaluate([...me.cards, ...v.board]).name : me.cards[0] >> 2 === me.cards[1] >> 2 ? HAND_NAMES[1] : HAND_NAMES[0];
+  if (mine.cards.length && !mine.folded) {
+    hand = v.board.length >= 3 ? evaluate([...mine.cards, ...v.board]).name : mine.cards[0] >> 2 === mine.cards[1] >> 2 ? HAND_NAMES[1] : HAND_NAMES[0];
   }
   h.replaceChildren(
-    el('div', 'cards', ...(me.cards.length ? me.cards.map((c) => card(c, me.folded ? 'off' : cls(c))) : [el('div', 'card slot'), el('div', 'card slot')])),
-    el('div', 'who', el('div', 'name', el('span', '', me.name), mark(me, v)), el('div', 'hand', hand)),
-    el('div', 'right', el('strong', '', won(me.stack)), betOf(me, v), el('span', '', v.result?.hands[me.id] && !v.result.wins[me.id] ? '' : stateText(me, v))),
-    v.turn === me.id ? el('div', 'timer') : '');
+    el('div', 'cards', ...(mine.cards.length ? mine.cards.map((c) => card(c, mine.folded ? 'off' : cls(c))) : [el('div', 'card slot'), el('div', 'card slot')])),
+    el('div', 'who', el('div', 'name', el('span', '', mine.name), mark(mine, v)), el('div', 'hand', hand)),
+    el('div', 'right', el('strong', '', won(mine.stack)), betOf(mine, v), el('span', '', v.result?.hands[mine.id] && !v.result.wins[mine.id] ? '' : stateText(mine, v))),
+    v.turn === mine.id ? el('div', 'timer') : '');
 
-  renderActions(v, me);
+  renderActions(v, mine);
   if ($('sheet').open) renderSheet();
-  document.title = v.turn === me.id ? '내 차례 — 홀덤 테이블' : '홀덤 테이블';
+  document.title = v.turn === mine.id ? '내 차례 — 홀덤 테이블' : '홀덤 테이블';
   tick();
 }
 
@@ -216,8 +323,8 @@ function statusText(v) {
     return clock.nextEnd ? text : `${text}. 칩이 있는 사람이 둘 이상이면 다음 판을 시작합니다.`;
   }
   if (v.phase === 'idle') {
-    if (v.players.length < 2) return room.isHost ? '초대 링크를 보내 친구를 부르세요.' : '다른 사람을 기다리는 중';
-    return room.isHost && !v.running ? `${v.players.length}명이 앉았습니다.` : '방장이 시작하기를 기다리는 중';
+    if (v.players.length < 2) return isHost() ? '초대 링크를 보내 친구를 부르세요.' : '다른 사람을 기다리는 중';
+    return isHost() && !v.running ? `${v.players.length}명이 앉았습니다.` : '방장이 시작하기를 기다리는 중';
   }
   if (!v.turn) return '올인, 남은 카드를 엽니다';
   return v.turn === v.me ? '내 차례' : `${name(v.turn)} 차례`;
@@ -229,7 +336,7 @@ function tick() {
   if (!v || $('room').hidden) return;
   const text = statusText(v);
   if ($('status').textContent !== text) $('status').textContent = text;
-  $('start').hidden = !(room.isHost && !v.running && v.players.length > 1);
+  $('start').hidden = !(isHost() && !v.running && v.players.length > 1);
   $('bigInvite').hidden = v.phase !== 'idle';
   const until = v.turn ? clock.turnEnd : v.phase === 'showdown' ? clock.nextEnd : 0;
   const secs = until ? `${Math.max(0, Math.ceil((until - Date.now()) / 1000))}` : '';
@@ -244,18 +351,18 @@ function tick() {
 }
 setInterval(tick, 200);
 
-function renderActions(v, me) {
+function renderActions(v, mine) {
   const box = $('actions');
   const l = v.legal;
-  const broke = !me.stack && !(me.inHand && v.phase !== 'showdown' && v.phase !== 'idle');
+  const broke = !mine.stack && !(mine.inHand && v.phase !== 'showdown' && v.phase !== 'idle');
   const recent = v.phase === 'idle' ? [] : v.log.slice(-3);
-  const key = l ? `t${v.turnId}` : broke ? 'rebuy' : me.sitOut ? 'sit' : `log${recent.join('|')}`;
+  const key = l ? `t${v.turnId}` : broke ? 'rebuy' : mine.sitOut ? 'sit' : `log${recent.join('|')}`;
   if (key === builtFor) return; // 고르던 금액이 지워지지 않게 차례가 바뀔 때만 새로 만든다
   builtFor = key;
   box.replaceChildren();
-  if (broke) return box.append(el('div', 'main', button(`칩 ${won(v.cfg.stack)} 다시 받기`, () => room.rebuy(), 'primary')));
+  if (broke) return box.append(el('div', 'main', button(v.coin ? `코인 ${won(v.cfg.stack)} 더 가져오기` : `칩 ${won(v.cfg.stack)} 다시 받기`, () => room.send({ t: 'rebuy' }), 'primary')));
   if (!l) {
-    if (me.sitOut) box.append(el('div', 'main', button('다시 참여하기', () => room.sit(false), 'primary')));
+    if (mine.sitOut) box.append(el('div', 'main', button('다시 참여하기', () => room.send({ t: 'sit', on: false }), 'primary')));
     else box.append(el('ol', 'recent', ...recent.map((t) => el('li', '', t))));
     return;
   }
@@ -265,11 +372,11 @@ function renderActions(v, me) {
     if (sent === v.turnId) return;
     sent = v.turnId;
     for (const x of box.querySelectorAll('button, input')) x.disabled = true;
-    room.act(type, amount, v.turnId);
+    room.send({ t: 'act', type, amount, turnId: v.turnId });
   };
   const main = el('div', 'main',
     button('폴드', () => send('fold')),
-    l.call ? button(l.call === me.stack ? `올인 ${won(l.call)}` : `콜 ${won(l.call)}`, () => send('call'), 'primary') : button('체크', () => send('check'), 'primary'));
+    l.call ? button(l.call === mine.stack ? `올인 ${won(l.call)}` : `콜 ${won(l.call)}`, () => send('call'), 'primary') : button('체크', () => send('check'), 'primary'));
   if (l.canRaise) {
     const go = button('', () => send('raise', amount()), 'raise');
     const range = Object.assign(el('input'), { type: 'range', min: l.min, max: l.max, step: 1, value: l.min });
@@ -296,25 +403,21 @@ function renderSheet() {
   const v = view;
   $('ledger').replaceChildren(...v.players.map((p) => {
     const net = p.stack + (v.phase === 'showdown' ? 0 : p.total) - p.buyin;
-    const kick = room.isHost && p.id !== v.me && !p.left
-      ? button('내보내기', () => { if (confirm(`${p.name}님을 내보낼까요? 이 방에 다시 들어올 수 없습니다.`)) room.kick(p.id); }) : '';
+    const kick = isHost() && p.id !== v.me && !p.left
+      ? button('내보내기', () => { if (confirm(`${p.name}님을 내보낼까요? 이 방에 다시 들어올 수 없습니다.`)) room.send({ t: 'kick', id: p.id }); }) : '';
     return el('tr', '', el('td', '', p.name), el('td', '', won(p.stack)), el('td', '', (net > 0 ? '+' : '') + won(net)), el('td', '', kick));
   }));
   $('log').replaceChildren(...[...v.log].reverse().map((t) => el('li', '', t)));
-  const me = v.players.find((p) => p.id === v.me);
-  $('sit').textContent = me?.sitOut ? '다시 참여하기' : '다음 판부터 쉬기';
+  $('sit').textContent = v.players.find((p) => p.id === v.me)?.sitOut ? '다시 참여하기' : '다음 판부터 쉬기';
 }
-$('menu').onclick = () => { if (!view && room?.isHost) return; $('leave').textContent = room?.isHost ? '방 닫기' : '나가기'; if (view) renderSheet(); $('sit').hidden = !view; $('sheet').showModal(); };
-$('closeSheet').onclick = () => $('sheet').close();
-$('sheet').onclick = (e) => { if (e.target === $('sheet')) $('sheet').close(); };
-$('sit').onclick = () => { room.sit(!view.players.find((p) => p.id === view.me).sitOut); $('sheet').close(); };
-$('leave').onclick = async () => {
-  if (!confirm(room.isHost ? '방을 닫으면 모두의 게임이 끝납니다. 닫을까요?' : '방에서 나갈까요?')) return;
-  const r = room;
-  onEnd();
-  await r.leave();
+$('menu').onclick = () => { $('sit').hidden = !view; if (view) renderSheet(); $('sheet').showModal(); };
+$('sit').onclick = () => { room.send({ t: 'sit', on: !view.players.find((p) => p.id === view.me).sitOut }); $('sheet').close(); };
+$('leave').onclick = () => {
+  if (!confirm(view?.coin ? '방에서 나가고 남은 코인을 저장할까요?' : '방에서 나갈까요?')) return;
+  if (room.up) return room.send({ t: 'leave' }); // 서버가 정산하고 닫아 준다
+  room.close(); onEnd('left');
 };
-$('start').onclick = () => room.start();
+$('start').onclick = () => room.send({ t: 'start' });
 $('bigInvite').onclick = $('invite').onclick = async () => {
   const url = `${location.origin}${location.pathname}#${codeInUrl()}`;
   if (navigator.share && matchMedia('(pointer: coarse)').matches) { try { await navigator.share({ title: '홀덤 테이블', url }); } catch { /* 취소 */ } return; }
@@ -322,6 +425,9 @@ $('bigInvite').onclick = $('invite').onclick = async () => {
 };
 
 // 새로고침하면 있던 방으로 바로 돌아간다
-const code = codeInUrl();
-if (code && (sessionStorage.getItem('ht.in') === code || savedRoom(code)) && localStorage.getItem('ht.name')) enter(code, localStorage.getItem('ht.name'));
-else home();
+for (const k of Object.keys(localStorage)) if (k.startsWith('ht.host.') || k === 'ht.id') localStorage.removeItem(k); // 옛 버전이 남긴 것
+home();
+const back = codeInUrl();
+const wasIn = back && sessionStorage.getItem('ht.in') === back;
+if (wasIn && (session.get() || localStorage.getItem('ht.name'))) enter(back, localStorage.getItem('ht.name'));
+refresh();

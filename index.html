@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884 wss://test.mosquitto.org:8081; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://holdem-table.leeseunghun057.workers.dev wss://holdem-table.leeseunghun057.workers.dev http://127.0.0.1:8787 ws://127.0.0.1:8787; img-src 'self' data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#000000">
-<meta name="description" content="링크 하나로 친구와 함께 하는 텍사스 홀덤. 가입 없이 최대 8명, 가상 칩 전용.">
+<meta name="description" content="링크 하나로 친구와 함께 하는 텍사스 홀덤. 최대 8명, 가상 코인 전용.">
 <meta property="og:title" content="홀덤 테이블">
-<meta property="og:description" content="링크를 열고 이름만 적으면 바로 앉습니다. 가상 칩 전용.">
+<meta property="og:description" content="링크를 열면 바로 앉습니다. 가상 코인 전용.">
 <title>홀덤 테이블</title>
 <link rel="icon" href="icon.svg">
 <link rel="stylesheet" href="style.css">
@@ -19,21 +19,32 @@
   <header class="plane">
     <div class="ghost" aria-hidden="true"><b>A</b><i>♠&#xFE0E;</i></div>
     <h1>홀덤<br>테이블</h1>
-    <p><span>링크 하나로 최대 8명.</span> <span>가입도 설치도 없습니다.</span></p>
+    <p><span>링크 하나로 최대 8명.</span> <span>설치 없이 바로 앉습니다.</span></p>
   </header>
   <section class="entry">
+    <div class="wallet">
+      <div id="guestBox"><p>로그인하면 코인이 저장됩니다.</p><button type="button" id="openAuth">로그인 · 가입</button></div>
+      <div id="userBox" hidden><p><span id="userName"></span><strong id="coins"></strong></p><button type="button" id="openAccount">내 계정</button></div>
+      <button type="button" id="openRank">순위</button>
+    </div>
+    <div id="resume" hidden></div>
     <form id="joinForm" hidden>
       <h2>초대받은 방 <b id="joinCode"></b></h2>
-      <label>이름<input name="name" maxlength="10" autocomplete="nickname" required></label>
+      <p id="joinInfo" class="fine"></p>
+      <label class="nick">이름<input name="name" maxlength="10" autocomplete="nickname" required></label>
       <button class="primary">앉기</button>
       <button type="button" class="text" id="toCreate">새 방 만들기</button>
     </form>
     <form id="createForm">
       <h2>새 방</h2>
-      <label>이름<input name="name" maxlength="10" autocomplete="nickname" required></label>
+      <fieldset class="kind"><legend>방 종류</legend>
+        <label><input type="radio" name="kind" value="coin"><span>코인 방<small>내 코인으로, 결과가 저장됩니다</small></span></label>
+        <label><input type="radio" name="kind" value="free" checked><span>연습 방<small>공짜 칩으로, 손님도 됩니다</small></span></label>
+      </fieldset>
+      <label class="nick">이름<input name="name" maxlength="10" autocomplete="nickname" required></label>
       <div class="row">
-        <label>시작 칩<select name="stack"><option value="5000">5,000</option><option value="10000" selected>10,000</option><option value="20000">20,000</option><option value="50000">50,000</option></select></label>
-        <label>블라인드<select name="blinds"><option>25/50</option><option selected>50/100</option><option>100/200</option><option>250/500</option></select></label>
+        <label>시작 칩<select name="stack"><option value="2000">2,000</option><option value="5000" selected>5,000</option><option value="10000">10,000</option><option value="20000">20,000</option><option value="50000">50,000</option></select></label>
+        <label>블라인드<select name="blinds"><option>10/20</option><option selected>25/50</option><option>50/100</option><option>100/200</option><option>250/500</option></select></label>
         <label>제한 시간<select name="turn"><option value="20">20초</option><option value="30" selected>30초</option><option value="60">60초</option></select></label>
       </div>
       <button class="primary">방 만들기</button>
@@ -43,7 +54,7 @@
       <button>찾기</button>
     </form>
     <p id="homeMsg" class="msg" role="alert"></p>
-    <p class="fine">칩은 가상이며 돈과 바꿀 수 없습니다. 방을 만든 사람의 브라우저가 딜러를 맡으니, 방장은 게임이 끝날 때까지 이 화면을 켜 두세요.</p>
+    <p class="fine">코인과 칩은 가상이며 돈과 바꿀 수 없습니다. 가입하면 10,000, 매일 처음 접속하면 2,000 코인을 받습니다.</p>
   </section>
 </main>
 
@@ -69,10 +80,39 @@
 </main>
 
 <dialog id="sheet">
-  <header><h2>기록</h2><button id="closeSheet" type="button">닫기</button></header>
+  <header><h2>기록</h2><button type="button" data-close>닫기</button></header>
   <table><thead><tr><th>이름</th><th>칩</th><th>손익</th><th></th></tr></thead><tbody id="ledger"></tbody></table>
   <ol id="log"></ol>
-  <footer><button id="sit" type="button"></button><button id="leave" type="button"></button></footer>
+  <footer><button id="sit" type="button"></button><button id="leave" type="button">나가기</button></footer>
+</dialog>
+<dialog id="auth" aria-labelledby="authTitle">
+  <header><h2 id="authTitle"></h2><button type="button" data-close>닫기</button></header>
+  <form id="authForm">
+    <label>아이디<input name="name" maxlength="10" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+    <label>비밀번호<input name="pw" type="password" minlength="8" maxlength="72" required></label>
+    <p id="authHint" class="fine"></p>
+    <p id="authMsg" class="msg" role="alert"></p>
+    <button class="primary" id="authGo"></button>
+    <button type="button" class="text" id="authSwap"></button>
+  </form>
+</dialog>
+
+<dialog id="account" aria-labelledby="accName">
+  <header><h2 id="accName"></h2><button type="button" data-close>닫기</button></header>
+  <dl id="stats"></dl>
+  <form id="pwForm">
+    <h3>비밀번호 바꾸기</h3>
+    <label>지금 비밀번호<input name="pw" type="password" autocomplete="current-password" required></label>
+    <label>새 비밀번호<input name="next" type="password" autocomplete="new-password" minlength="8" maxlength="72" required></label>
+    <p id="accMsg" class="msg" role="alert"></p>
+    <button>바꾸기</button>
+  </form>
+  <footer><button type="button" id="logout">로그아웃</button><button type="button" id="remove" class="text">계정 삭제</button></footer>
+</dialog>
+
+<dialog id="rank" aria-labelledby="rankTitle">
+  <header><h2 id="rankTitle">코인 순위</h2><button type="button" data-close>닫기</button></header>
+  <table><thead><tr><th>이름</th><th>코인</th><th>이긴 판</th></tr></thead><tbody id="rankRows"></tbody></table>
 </dialog>
 <div id="toast" role="status"></div>
 <noscript>자바스크립트를 켜야 게임을 할 수 있습니다.</noscript>

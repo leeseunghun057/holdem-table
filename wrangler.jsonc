@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "holdem-table",
+  "main": "server/worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "vars": { "ORIGIN": "https://leeseunghun057.github.io" },
+  "durable_objects": {
+    "bindings": [
+      { "name": "BANK", "class_name": "Bank" },
+      { "name": "ROOM", "class_name": "Room" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Bank", "Room"] }]
+}

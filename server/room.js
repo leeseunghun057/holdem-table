@@ -1,0 +1,236 @@
+// 방 하나 = 딜러 하나. 방장이 나가도 게임이 이어지고, 각자에게는 자기 패만 보낸다.
+// 쉬는 동안 메모리에서 내려가므로 상태는 저장소에, 시간은 알람에 맡긴다.
+import { DurableObject } from 'cloudflare:workers';
+import * as E from '../js/engine.js';
+import { guestId, cleanName, hex } from './shared.js';
+
+const STALE = 75000; // 이만큼 신호가 없으면 끊긴 것으로 본다(클라이언트는 15초마다 ping)
+const AWAY = 5 * 60000; // 이만큼 돌아오지 않으면 자리를 정리하고 코인을 돌려준다
+
+export class Room extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.queue = Promise.resolve();
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+    ctx.blockConcurrencyWhile(async () => { this.s = (await ctx.storage.get('s')) ?? null; });
+  }
+  get bank() { return this.env.BANK.get(this.env.BANK.idFromName('main')); }
+  // 계정 서버를 기다리는 동안 다른 메시지가 끼어들지 않게 한 줄로 세운다
+  run(fn) { const p = this.queue.then(fn); this.queue = p.catch((e) => console.error(e)); return p; }
+
+  async init(code, cfg, coin, owner) {
+    this.s = { code, coin, owner, g: E.createGame(cfg), running: false, banned: [], debts: [], born: Date.now(), nextAt: 0, deadline: 0, stepAt: 0, doneHand: 0, lastTurn: 0 };
+    await this.save();
+  }
+  info() {
+    const { s } = this;
+    return s ? { ok: true, coin: s.coin, stack: s.g.cfg.stack, sb: s.g.cfg.sb, bb: s.g.cfg.bb, players: s.g.players.length } : { ok: false };
+  }
+
+  fetch() {
+    if (this.ctx.getWebSockets().length > 40) return new Response(null, { status: 503 });
+    const [client, server] = Object.values(new WebSocketPair());
+    this.ctx.acceptWebSocket(server);
+    server.serializeAttachment({ id: null, at: Date.now() });
+    return new Response(null, { status: 101, webSocket: client });
+  }
+  webSocketMessage(ws, text) {
+    if (typeof text !== 'string' || text.length > 1000) return ws.close(1009);
+    let m;
+    try { m = JSON.parse(text); } catch { return ws.close(1003); }
+    return this.run(() => this.receive(ws, m ?? {}));
+  }
+  webSocketClose(ws) { return this.run(() => this.gone(ws)); }
+  webSocketError(ws) { return this.run(() => this.gone(ws)); }
+  alarm() { return this.run(() => this.tick()); }
+
+  sockets(id) { return this.ctx.getWebSockets().filter((w) => w.readyState === 1 && w.deserializeAttachment()?.id === id); }
+  online(id) {
+    return this.sockets(id).some((w) => Date.now() - Math.max(+(this.ctx.getWebSocketAutoResponseTimestamp(w) ?? 0), w.deserializeAttachment().at) < STALE);
+  }
+  tell(ws, m) { try { ws.send(JSON.stringify(m)); } catch { /* 닫히는 중 */ } }
+  end(ws, why) { ws.serializeAttachment({ id: null, at: 0 }); this.tell(ws, { t: 'end', why }); ws.close(1000); }
+
+  async gone(ws) {
+    const id = ws.deserializeAttachment()?.id;
+    ws.serializeAttachment({ id: null, at: 0 });
+    if (this.s && id && E.find(this.s.g, id)) await this.commit();
+  }
+
+  async receive(ws, m) {
+    const { s } = this;
+    if (!s) return this.end(ws, 'none');
+    const { id } = ws.deserializeAttachment();
+    if (m.t === 'hello') return this.join(ws, m);
+    const p = id && E.find(s.g, id);
+    if (!p || p.left) return this.end(ws, 'none');
+    ws.serializeAttachment({ id, at: Date.now() });
+    if (m.t === 'act') {
+      if (m.turnId !== s.g.turnId || !E.act(s.g, id, m.type, m.amount)) return this.tell(ws, { t: 'state', v: this.view(id) });
+      p.missed = 0;
+    } else if (m.t === 'sit') { E.setSitOut(s.g, id, m.on); p.missed = 0; }
+    else if (m.t === 'start' && id === s.owner) { s.running = true; s.nextAt = 0; return this.tick(); }
+    else if (m.t === 'rebuy') { if (!(await this.rebuy(p))) return this.tell(ws, { t: 'err', text: '코인이 부족합니다. 내일 접속하면 코인을 더 받습니다.' }); }
+    else if (m.t === 'leave') { for (const w of this.sockets(id)) this.end(w, 'left'); this.drop(id); }
+    else if (m.t === 'kick' && id === s.owner && m.id !== id) {
+      s.banned.push(String(m.id));
+      for (const w of this.sockets(m.id)) this.end(w, 'kicked');
+      this.drop(m.id);
+    } else return;
+    await this.commit();
+  }
+
+  async join(ws, m) {
+    const { s } = this;
+    const user = m.sess ? await this.bank.auth(String(m.sess)) : null;
+    if (s.coin && !user) return this.end(ws, 'login');
+    const id = user ? user.id : await guestId(m.guest);
+    if (!id) return this.end(ws, 'none');
+    if (s.banned.includes(id)) return this.end(ws, 'kicked');
+    let p = E.find(s.g, id);
+    if (p?.left && !E.inPlay(s.g)) { this.pay(p); s.g.players = s.g.players.filter((x) => x !== p); p = null; }
+    if (p) p.left = false;
+    else {
+      if (s.g.players.length >= E.MAX_PLAYERS) return this.end(ws, 'full');
+      const tab = s.coin ? await this.take(id) : null;
+      if (s.coin && !tab) return this.end(ws, 'poor');
+      const base = user ? user.name : cleanName(m.name) || '손님';
+      let name = base;
+      for (let n = 2; s.g.players.some((x) => x.name === name); n++) name = `${base} ${n}`;
+      p = E.addPlayer(s.g, id, name);
+      p.tab = tab;
+    }
+    p.offAt = 0;
+    ws.serializeAttachment({ id, at: Date.now() });
+    await this.commit();
+  }
+
+  // ---------- 코인 ----------
+  async take(id) {
+    const { s } = this;
+    const tab = hex(crypto.getRandomValues(new Uint8Array(12)));
+    try { return (await this.bank.buyin(id, tab, s.code, s.g.cfg.stack)) ? tab : null; }
+    catch (e) { s.debts.push({ seat: tab, amount: s.g.cfg.stack }); await this.save(); throw e; } // 빠져나갔을지 모르니 되돌린다
+  }
+  pay(p) { if (p.tab) { this.s.debts.push({ seat: p.tab, amount: p.stack }); p.tab = null; } }
+  async rebuy(p) {
+    const { s } = this;
+    if (p.stack > 0 || (E.inPlay(s.g) && p.inHand)) return true;
+    if (s.coin) {
+      const tab = await this.take(p.id);
+      if (!tab) return false;
+      this.pay(p);
+      p.tab = tab;
+    }
+    return E.rebuy(s.g, p.id);
+  }
+  drop(id) {
+    const { s } = this;
+    const p = E.find(s.g, id);
+    if (!p || p.left) return;
+    E.removePlayer(s.g, id);
+    if (!s.g.players.includes(p)) this.pay(p); // 판에 끼어 있었다면 판이 끝난 뒤 commit에서 정산한다
+    if (s.owner === id) s.owner = (s.g.players.find((x) => !x.left && this.online(x.id)) ?? s.g.players.find((x) => !x.left))?.id ?? id;
+  }
+
+  // ---------- 진행 ----------
+  async tick() {
+    const { s } = this;
+    if (!s) return;
+    const { g } = s;
+    const now = Date.now();
+    if (g.runout) { if (now >= s.stepAt) { E.step(g); s.stepAt = now + 1300; } }
+    else if (g.turn && now >= s.deadline + 600) {
+      const p = E.find(g, g.turn);
+      p.missed = (p.missed || 0) + 1;
+      if (p.missed >= 2) p.sitOut = true; // 자리를 비운 사람 때문에 판이 늘어지지 않게
+      E.act(g, p.id, E.legal(g, p.id).call ? 'fold' : 'check');
+    }
+    for (const p of [...g.players]) {
+      if (p.left) continue;
+      if (this.online(p.id)) p.offAt = 0;
+      else if (!p.offAt) p.offAt = now;
+      else if (now - p.offAt >= AWAY) this.drop(p.id);
+    }
+    if (!E.inPlay(g)) {
+      this.closeHand();
+      for (const p of g.players) { // 끊긴 사람은 쉬게 하고, 돌아오면 자동으로 다시 앉힌다
+        if (p.offAt && !p.sitOut) p.sitOut = p.away = true;
+        else if (!p.offAt && p.away) p.sitOut = p.away = false;
+      }
+      if (s.running && now >= s.nextAt) E.startHand(g);
+    }
+    await this.commit();
+  }
+
+  // 판이 끝난 직후 한 번: 다음 판 시각, 전적, 나간 사람 정산
+  closeHand() {
+    const { s } = this;
+    const { g } = s;
+    if (g.phase === 'showdown' && s.doneHand !== g.handNo) {
+      s.doneHand = g.handNo;
+      s.nextAt = Date.now() + (g.result.shown ? 8000 : 4000);
+      if (s.coin) s.report = { hand: g.handNo, rows: g.players.filter((p) => p.inHand && p.tab).map((p) => ({ seat: p.tab, stack: p.stack, won: g.result.wins[p.id] || 0 })) };
+    }
+    if (!E.inPlay(g)) for (const p of g.players) if (p.left) this.pay(p);
+  }
+
+  async commit() {
+    const { s } = this;
+    const { g } = s;
+    for (const p of g.players) if (!p.left) { if (this.online(p.id)) p.offAt = 0; else p.offAt ||= Date.now(); }
+    this.closeHand();
+    if (g.turnId !== s.lastTurn) {
+      s.lastTurn = g.turnId;
+      s.deadline = Date.now() + g.cfg.turnSec * 1000;
+      s.stepAt = Date.now() + 1300;
+    }
+    await this.save();
+    for (const w of this.ctx.getWebSockets()) {
+      const id = w.readyState === 1 && w.deserializeAttachment()?.id;
+      if (id && E.find(g, id)) this.tell(w, { t: 'state', v: this.view(id) });
+    }
+    if (s.report || s.debts.length) await this.flush();
+    if (!g.players.some((p) => !p.left) && !E.inPlay(g) && !s.debts.length && Date.now() - s.born > 10 * 60000) {
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
+      this.s = null;
+    }
+  }
+  // 전적을 먼저 적고 정산한다. 실패하면 남겨 두고 알람에서 다시 한다(두 번 해도 결과는 같다).
+  async flush() {
+    const { s } = this;
+    try {
+      if (s.report) { await this.bank.record(s.report.hand, s.report.rows); s.report = null; }
+      while (s.debts.length) { await this.bank.settle(s.debts[0].seat, s.debts[0].amount); s.debts.shift(); }
+    } catch (e) { console.error('정산 재시도 예정', e); }
+    await this.save();
+  }
+
+  async save() {
+    const { s } = this;
+    const { g } = s;
+    const now = Date.now();
+    const at = [now + AWAY];
+    if (s.debts.length || s.report) at.push(now + 10000);
+    if (g.runout) at.push(s.stepAt);
+    else if (g.turn) at.push(s.deadline + 700);
+    else if (s.running && E.canStart(g)) at.push(s.nextAt);
+    for (const p of g.players) if (p.offAt && !p.left) at.push(p.offAt + AWAY);
+    await Promise.all([this.ctx.storage.put('s', s), this.ctx.storage.setAlarm(Math.max(now + 50, Math.min(...at)))]);
+  }
+
+  view(id) {
+    const { s } = this;
+    const { g } = s;
+    const v = E.viewFor(g, id);
+    const now = Date.now();
+    Object.assign(v, {
+      running: s.running, host: s.owner, coin: s.coin,
+      left: g.turn ? Math.max(0, s.deadline - now) : 0,
+      next: g.phase === 'showdown' && s.running && E.canStart(g) ? Math.max(0, s.nextAt - now) : 0,
+    });
+    for (const p of v.players) p.online = !E.find(g, p.id).offAt;
+    return v;
+  }
+}
