@@ -51,6 +51,18 @@ await F('/add', 2, names[0]); await F('/drop', 0, names[2]);
 assert.deepEqual((await F('', 2)), { status: 200, friends: [], asks: [], sent: [] }, '거절하면 양쪽에서 사라진다');
 step('친구 신청·수락·거절, 수락 전 정보 숨김');
 
+const N = (i, nick) => call('/api/nick', { nick }, users[i]);
+assert.match((await call('/api/nick', { nick: '새이름' })).error, /로그인/);
+assert.match((await N(0, '한 칸')).error, /2~10자/); assert.match((await N(0, names[1].toUpperCase())).error, /이미 누가/);
+const nn = '별' + tag;
+assert.equal((await N(0, nn)).me.name, nn); assert.equal((await me(users[0])).id, names[0]);
+assert.match((await N(1, nn)).error, /이미 누가/); assert.match((await N(0, nn)).error, /지금 쓰는/);
+assert.match((await call('/api/signup', { name: nn, pw: pws[0] })).error, /이미/, '남의 닉네임으로 가입할 수 없다');
+assert.equal((await call('/api/login', { name: names[0], pw: pws[0] })).me.name, nn, '로그인 아이디는 그대로');
+assert.equal((await F('', 1)).friends[0].name, nn); assert.match((await F('/add', 1, nn)).error, /이미 친구/);
+assert.ok((await call('/api/rank')).rank.some((r) => r.name === nn) || (await call('/api/rank')).rank.length === 20);
+step('닉네임 변경, 중복·사칭 막기, 아이디 로그인 유지');
+
 const cfg = { coin: true, stack: 5000, blinds: '50/100', turnSec: 20 };
 assert.match((await call('/api/rooms', cfg)).error, /로그인/);
 assert.match((await call('/api/rooms', { ...cfg, stack: 50000 }, users[0])).error, /부족/);
@@ -65,6 +77,9 @@ assert.equal((await me(users[0])).seats[0].amount, 5000);
 assert.equal((await F('', 0)).friends[0].room, code, '친구가 있는 방이 보인다');
 step('코인 방 입장료 차감, 손님·잔액 부족 거절');
 
+assert.ok(T[1].v.players.some((p) => p.name === nn), '방에서도 닉네임으로 보인다');
+const n2 = '달' + tag; await N(0, n2); T[0].ws.close(); T[0] = sit(code, { sess: users[0] });
+await until(() => T[0].v && T[1].v.players.some((p) => p.name === n2) && T[1].v.players.length === 3, '돌아오면 새 닉네임');
 const ids = T.map((c) => c.v.me);
 T.find((c) => c.v.me !== c.v.host).send({ t: 'start' });
 await sleep(200); assert.equal(T[0].v.phase, 'idle', '방장만 시작할 수 있다');

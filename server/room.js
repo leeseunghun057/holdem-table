@@ -117,15 +117,16 @@ export class Room extends DurableObject {
     if (s.banned.includes(id)) return this.end(ws, 'kicked');
     let p = E.find(s.g, id);
     if (p?.left && !E.inPlay(s.g)) { this.pay(p); s.g.players = s.g.players.filter((x) => x !== p); p = null; }
-    if (p) p.left = false;
-    else {
+    const free = (base) => { let name = base; for (let n = 2; s.g.players.some((x) => x !== p && x.name === name); n++) name = `${base} ${n}`; return name; };
+    if (p) {
+      p.left = false;
+      if (user && p.name.split(' ')[0] !== user.name) { p.name = free(user.name); if (s.scores?.[id]) s.scores[id].name = p.name; } // 닉네임을 바꾸고 돌아온 사람
+    } else {
       if (s.g.players.length >= E.MAX_PLAYERS) return this.end(ws, 'full');
       const tab = s.coin ? await this.take(id) : null;
       if (s.coin && !tab) return this.end(ws, 'poor');
       const base = user ? user.name : cleanName(m.name) || '손님';
-      let name = base;
-      for (let n = 2; s.g.players.some((x) => x.name === name); n++) name = `${base} ${n}`;
-      p = E.addPlayer(s.g, id, name);
+      p = E.addPlayer(s.g, id, free(base));
       p.tab = tab;
     }
     p.offAt = 0;

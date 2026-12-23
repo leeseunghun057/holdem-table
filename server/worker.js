@@ -45,6 +45,7 @@ export default {
         case '/api/me': return json(await bank.me(sess));
         case '/api/logout': return json(await bank.logout(sess));
         case '/api/password': return json(await bank.changePw(sess, String(body.pw ?? ''), String(body.next ?? ''), ip));
+        case '/api/nick': return json(await bank.rename(sess, String(body.nick ?? '')));
         case '/api/delete': return json(await bank.remove(sess, String(body.pw ?? ''), ip));
         case '/api/friends': return json(await bank.friends(sess));
         case '/api/friends/add': return json(await bank.addFriend(sess, String(body.name ?? '')));

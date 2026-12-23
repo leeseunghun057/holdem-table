@@ -1,7 +1,7 @@
 // 화면. 서버가 주는 상태를 그리고 버튼을 행동으로 바꾼다. 글자는 모두 textContent로만 넣는다.
 import { evaluate, HAND_NAMES } from './engine.js';
 import { LEVELS } from './bot.js';
-import { coach } from './coach.js';
+import { coach, josa } from './coach.js';
 import { Room, api, session, guestKey, cleanCode, cleanName } from './net.js';
 
 const $ = (id) => document.getElementById(id);
@@ -173,7 +173,7 @@ function openAuth(mode) {
   const up = mode === 'signup';
   $('authTitle').textContent = $('authGo').textContent = up ? '가입' : '로그인';
   $('authSwap').textContent = up ? '이미 계정이 있습니다' : '계정이 없습니다';
-  $('authHint').textContent = up ? '아이디는 한글·영문·숫자 2~10자이고 게임에서 이름으로 보입니다. 비밀번호는 8자 이상입니다. 이메일을 받지 않으므로 잊으면 되찾을 수 없습니다.' : '';
+  $('authHint').textContent = up ? '아이디는 한글·영문·숫자 2~10자이고 처음에는 게임 이름으로도 쓰입니다(나중에 바꿀 수 있습니다). 비밀번호는 8자 이상입니다. 이메일을 받지 않으므로 잊으면 되찾을 수 없습니다.' : '';
   $('authForm').elements.pw.autocomplete = up ? 'new-password' : 'current-password';
   $('authMsg').textContent = '';
   if (!$('auth').open) $('auth').showModal();
@@ -194,12 +194,21 @@ $('authForm').onsubmit = async (e) => {
   $('auth').close();
 };
 $('openAccount').onclick = () => {
-  $('accName').textContent = me.name;
+  $('accName').textContent = '내 계정';
+  $('accId').textContent = `(로그인 아이디: ${me.id ?? me.name})`;
+  $('nickForm').elements.nick.value = me.name; $('nickMsg').textContent = '';
   const inRooms = me.seats.reduce((n, s) => n + s.amount, 0);
   const rows = [['코인', won(me.coins)], ...(inRooms ? [['방에 가져간 코인', won(inRooms)]] : []), ['참가한 판', won(me.hands)], ['이긴 판', me.hands ? `${won(me.wins)} (${Math.round((me.wins / me.hands) * 100)}%)` : '0'], ['가장 크게 딴 팟', won(me.best)]];
   $('stats').replaceChildren(...rows.map(([k, v]) => el('div', '', el('dt', '', k), el('dd', '', v))));
-  $('accMsg').textContent = ''; $('pwForm').reset();
+  $('accMsg').textContent = ''; $('pwForm').reset(); $('secure').open = false;
   $('account').showModal();
+};
+$('nickForm').onsubmit = async (e) => {
+  e.preventDefault();
+  $('nickMsg').textContent = '';
+  const r = await api('/api/nick', { nick: e.target.elements.nick.value });
+  if (r.error) { $('nickMsg').textContent = r.error; return; }
+  me = r.me; drawUser(); $('account').close(); toast(`이제 ${josa(me.name, '으로', '로')} 보입니다`);
 };
 $('pwForm').onsubmit = async (e) => {
   e.preventDefault();
@@ -236,7 +245,7 @@ async function loadFriends() {
       f.room ? button('참가', () => { $('friends').close(); if (codeInUrl() === f.room) home(); else location.hash = f.room; }, 'primary') : null,
       button('삭제', () => { if (confirm(`${f.name}님을 친구에서 지울까요?`)) dropFriend(f.name); }, 'text')))),
     ...group('보낸 신청', r.sent.map((n) => line(n, '수락을 기다리는 중', button('취소', () => dropFriend(n), 'text')))),
-    ...(r.friends.length + r.asks.length + r.sent.length ? [] : [el('p', 'fine', '아직 친구가 없습니다. 아이디를 적어 신청해 보세요.')]));
+    ...(r.friends.length + r.asks.length + r.sent.length ? [] : [el('p', 'fine', '아직 친구가 없습니다. 닉네임이나 아이디를 적어 신청해 보세요.')]));
 }
 async function addFriend(name) {
   $('friendMsg').textContent = '';
@@ -295,6 +304,9 @@ function onView(v, back) {
   if (!room) return;
   const before = live;
   live = v;
+  // 앉거나 코인을 더 가져오면 계정에 남은 코인이 바뀐다
+  const buyin = (s) => s?.players.find((p) => p.id === s.me)?.buyin;
+  if (v.coin && v.me && buyin(v) !== buyin(before)) refresh().then(() => { if (view && !replay) render(); });
   if (replay) {
     if (v.turn !== v.me && !choosing(v.players.find((p) => p.id === v.me), v)) return; // 뒤에서 이어지는 게임은 조용히 받아 둔다
     stopReplay(); toast('내 차례라 리플레이를 닫았습니다');
@@ -403,8 +415,8 @@ function render() {
   };
   h.replaceChildren(
     el('div', 'cards', ...(pick ? mine.cards.map(pickCard) : mine.cards.length ? mine.cards.map((c) => card(c, mine.folded ? 'off' : cls(c))) : [el('div', 'card slot'), el('div', 'card slot')])),
-    el('div', 'who', el('div', 'name', el('span', '', mine.name), mark(mine, v)), el('div', 'hand', hand)),
-    el('div', 'right', el('strong', '', won(mine.stack)), betOf(mine, v), el('span', '', v.result?.hands[mine.id] && !v.result.wins[mine.id] ? '' : stateText(mine, v))),
+    el('div', 'who', el('div', 'name', el('span', '', mine.name), mark(mine, v)), el('div', 'hand', hand), v.coin && me && !pick && !v.replay ? el('div', 'purse', `남은 코인 ${won(me.coins)}`) : null),
+    el('div', 'right', el('small', '', '내 칩'), el('strong', '', won(mine.stack)), betOf(mine, v), el('span', '', v.result?.hands[mine.id] && !v.result.wins[mine.id] ? '' : stateText(mine, v))),
     myTurn ? el('div', 'timer') : '');
   if (refocus !== null) h.querySelector('[aria-pressed=true]')?.focus();
 

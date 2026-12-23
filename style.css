@@ -140,6 +140,8 @@ button.text { border-color: transparent; color: var(--dim); text-decoration: und
 .hero .name { font-weight: 700; display: flex; gap: 6px; align-items: center; }
 .hero .hand { color: var(--dim); font-size: 14px; }
 .hero .right { text-align: right; white-space: nowrap; }
+.hero .right small { display: block; font-size: 12px; line-height: 1.2; color: var(--dim); }
+.hero .purse { font-size: 12px; line-height: 1.35; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hero .right strong { display: block; font-size: 22px; line-height: 1.2; }
 .hero .right .bet { display: inline; font-size: 14px; line-height: 1.5; margin-right: 6px; }
 .hero .right span { color: var(--dim); font-size: 13px; }
@@ -177,13 +179,15 @@ dialog h3 { font-size: 15px; }
 dialog label { display: grid; gap: 4px; font-size: 13px; color: var(--dim); }
 dialog input { height: 46px; padding: 0 2px; background: transparent; border: 0; border-bottom: 1px solid #77777c; font-size: 17px; color: var(--fg); }
 dialog input:focus { outline: 0; border-color: var(--light); box-shadow: 0 6px 10px -8px #fff; }
+summary { padding: 11px 0; cursor: pointer; color: var(--dim); font-size: 14px; }
+#account:has(#secure[open]) :is(#stats, #nickForm, #nickMsg) { display: none; } /* 펼치면 나머지를 접어 한 화면에 */
 #stats div { display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--line); }
 #stats dt { color: var(--dim); }
 #stats dd { margin: 0; font-weight: 700; }
 #rank { overflow: auto; }
 #friends { overflow: hidden; }
-#friendForm { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
-#friendForm input { width: 100%; }
+.inline { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+.inline input { width: 100%; }
 #friendList { display: grid; align-content: start; gap: 4px; min-height: 0; overflow: auto; } /* 친구가 많을 때만 목록 안에서 넘긴다 */
 #friendList h3 { color: var(--dim); font-size: 13px; font-weight: 400; }
 #friendList ul { list-style: none; padding: 0; margin: 0 0 6px; }
@@ -289,7 +293,7 @@ td small { display: block; font-weight: 400; font-size: 12px; line-height: 1.3; 
   .entry .row label { grid-template-columns: auto 1fr; align-items: center; }
   .entry #codeForm { padding-top: 6px; }
   dialog { width: min(640px, 100vw); }
-  #pwForm { grid-template-columns: 1fr 1fr; } #pwForm h3, #pwForm .msg, #pwForm button { grid-column: 1 / -1; }
+  #pwForm { grid-template-columns: 1fr 1fr; } #pwForm .msg, #pwForm button { grid-column: 1 / -1; }
 }
 @media (max-height: 640px) {
   .hero { min-height: 72px; padding: 6px 12px; } .hero .cards { --w: 40px; }

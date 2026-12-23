@@ -125,21 +125,28 @@
 
 <dialog id="account" aria-labelledby="accName">
   <header><h2 id="accName"></h2><button type="button" data-close>닫기</button></header>
+  <form id="nickForm" class="inline">
+    <label><span>닉네임 <span id="accId"></span></span><input name="nick" maxlength="10" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+    <button>바꾸기</button>
+  </form>
+  <p id="nickMsg" class="msg" role="alert"></p>
   <dl id="stats"></dl>
+  <details id="secure"><summary>비밀번호 변경 · 계정 삭제</summary>
   <form id="pwForm">
-    <h3>비밀번호 바꾸기</h3>
     <label>지금 비밀번호<input name="pw" type="password" autocomplete="current-password" required></label>
     <label>새 비밀번호<input name="next" type="password" autocomplete="new-password" minlength="8" maxlength="72" required></label>
     <p id="accMsg" class="msg" role="alert"></p>
-    <button>바꾸기</button>
+    <button>비밀번호 바꾸기</button>
+    <button type="button" id="remove" class="text">계정 삭제</button>
   </form>
-  <footer><button type="button" id="logout">로그아웃</button><button type="button" id="remove" class="text">계정 삭제</button></footer>
+  </details>
+  <footer><button type="button" id="logout">로그아웃</button></footer>
 </dialog>
 
 <dialog id="friends" aria-labelledby="friendsTitle">
   <header><h2 id="friendsTitle">친구</h2><button type="button" data-close>닫기</button></header>
-  <form id="friendForm">
-    <label>친구 아이디<input name="name" maxlength="10" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+  <form id="friendForm" class="inline">
+    <label>친구 닉네임이나 아이디<input name="name" maxlength="10" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
     <button>신청</button>
   </form>
   <p id="friendMsg" class="msg" role="alert"></p>
