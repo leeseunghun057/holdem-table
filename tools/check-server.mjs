@@ -14,7 +14,7 @@ function sit(code, hello) {
   const ws = new WebSocket(API.replace('http', 'ws') + '/room/' + code, { headers: { Origin } });
   const c = { ws, v: null, end: null, err: null, raw: [], send: (m) => ws.send(JSON.stringify(m)) };
   ws.onopen = () => c.send({ t: 'hello', ...hello });
-  ws.onmessage = (e) => { const m = JSON.parse(e.data); c.raw.push(e.data); if (m.t === 'state') c.v = m.v; if (m.t === 'end') c.end = m.why; if (m.t === 'err') c.err = m.text; };
+  ws.onmessage = (e) => { const m = JSON.parse(e.data); c.raw.push(e.data); if (m.t === 'state') c.v = m.v; if (m.t === 'book') c.book = m; if (m.t === 'replay') c.film = m.r; if (m.t === 'end') c.end = m.why; if (m.t === 'err') c.err = m.text; };
   return c;
 }
 const until = async (f, what, ms = 8000) => { const t = Date.now(); while (!f()) { if (Date.now() - t > ms) throw new Error('시간 초과: ' + what); await sleep(20); } };
@@ -158,6 +158,20 @@ for (let end = Date.now() + 45000, acted = -1; y.v.handNo < 2 || y.v.phase === '
   await sleep(50);
 }
 assert.equal(y.v.players.reduce((n, p) => n + p.stack + p.total - p.buyin, 0), 0, '칩 보존');
+// 관전과 리플레이: 공개된 패만 보이고, 관전자는 아무것도 바꿀 수 없다
+const w = sit(br.code, { guest: guest(), watch: true });
+await until(() => w.v?.watch, '관전'); assert.equal(w.v.me, null); assert.equal(w.v.watchers, 1); assert.equal(w.v.players.length, 4);
+w.send({ t: 'kick', id: y.v.me }); w.send({ t: 'start' }); w.send({ t: 'book' }); y.send({ t: 'book' });
+await until(() => w.book && y.book, '점수표');
+assert.equal(y.end, null); assert.equal(y.book.scores.reduce((n, c) => n + c.net, 0), 0, '손익 합은 0'); assert.ok(y.book.hands.length >= 1);
+for (const c of [w, y]) {
+  c.send({ t: 'replay', no: 1 }); await until(() => c.film, '리플레이');
+  for (const p of c.film.players) assert.equal(p.cards.every(Number.isInteger), p.id === c.v.me || !!c.film.result.hands[p.id], '접은 패는 리플레이에도 없다');
+  assert.ok(c.film.frames.length > 2); assert.equal(c.film.frames.at(-1).ph, 'showdown');
+}
+assert.ok(w.raw.every((r) => { const m = JSON.parse(r); return m.t !== 'state' || m.v.phase === 'showdown' || !m.v.turn || m.v.players.every((p) => p.cards.every((x) => x === null)); }), '관전자는 진행 중인 패를 못 본다');
+w.send({ t: 'replay', no: 999 }); await until(() => w.err, '없는 판'); w.ws.close(); await until(() => y.v.watchers === 0, '관전 끝');
+step('관전, 점수표, 리플레이(숨긴 패는 안 보임)');
 y.send({ t: 'leave' }); await until(() => y.end === 'left', '봇 방 나가기');
 step('봇 연습: 자동 시작, 봇 행동, 다음 판, 패 숨김');
 

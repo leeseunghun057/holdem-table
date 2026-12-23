@@ -80,7 +80,7 @@ const eligible = (g) => g.players.filter((p) => p.stack > 0 && !p.sitOut && !p.l
 export const canStart = (g) => !inPlay(g) && eligible(g).length >= 2;
 export const potOf = (g) => g.players.reduce((s, p) => s + p.total, 0);
 
-function note(g, text) { g.log.push(text); if (g.log.length > 60) g.log.shift(); }
+function note(g, text) { g.log.push(text); g.notes = (g.notes || 0) + 1; if (g.log.length > 60) g.log.shift(); }
 
 export function addPlayer(g, id, name) {
   const old = find(g, id);

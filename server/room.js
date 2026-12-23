@@ -6,6 +6,7 @@ import { guestId, cleanName, hex } from './shared.js';
 import { BOTS, chooseDiscard, decide } from '../js/bot.js';
 
 const STALE = 75000; // 이만큼 신호가 없으면 끊긴 것으로 본다(클라이언트는 15초마다 ping)
+const KEEP = 30; // 다시 볼 수 있는 지난 판 수
 const AWAY = 5 * 60000; // 이만큼 돌아오지 않으면 자리를 정리하고 코인을 돌려준다
 
 export class Room extends DurableObject {
@@ -73,17 +74,22 @@ export class Room extends DurableObject {
   end(ws, why) { ws.serializeAttachment({ id: null, at: 0 }); this.tell(ws, { t: 'end', why }); ws.close(1000); }
 
   async gone(ws) {
-    const id = ws.deserializeAttachment()?.id;
+    const { id, watch } = ws.deserializeAttachment() ?? {};
     ws.serializeAttachment({ id: null, at: 0 });
-    if (this.s && id && E.find(this.s.g, id)) await this.commit();
+    if (this.s && (watch || (id && E.find(this.s.g, id)))) await this.commit();
   }
 
   async receive(ws, m) {
     const { s } = this;
     if (!s) return this.end(ws, 'none');
-    const { id } = ws.deserializeAttachment();
-    if (m.t === 'hello') return this.join(ws, m);
+    const { id, watch } = ws.deserializeAttachment();
+    if (m.t === 'hello') return m.watch ? this.watch(ws, m) : this.join(ws, m);
     const p = id && E.find(s.g, id);
+    if (watch || (p && !p.left)) {
+      if (m.t === 'book') return this.tell(ws, { t: 'book', scores: Object.values(s.scores ?? {}), hands: s.hands ?? [] });
+      if (m.t === 'replay') return this.replay(ws, id, m.no);
+    }
+    if (watch) return;
     if (!p || p.left) return this.end(ws, 'none');
     ws.serializeAttachment({ id, at: Date.now() });
     if (m.t === 'act') {
@@ -125,6 +131,66 @@ export class Room extends DurableObject {
     p.offAt = 0;
     ws.serializeAttachment({ id, at: Date.now() });
     await this.commit();
+  }
+
+  // 관전: 자리에 앉지 않고 공개된 것만 본다
+  async watch(ws, m) {
+    const { s } = this;
+    const user = m.sess ? await this.bank.auth(String(m.sess)) : null;
+    if (s.banned.includes(user?.id ?? (await guestId(m.guest)))) return this.end(ws, 'kicked');
+    ws.serializeAttachment({ id: null, watch: true, at: Date.now() });
+    await this.commit();
+  }
+
+  // ---------- 점수표와 리플레이 ----------
+  // 화면이 바뀔 때마다 공개된 상태를 한 장씩 남긴다. 버리는 중에는 남기지 않는다.
+  film() {
+    const { s } = this;
+    const { g } = s;
+    if (!s.rec || s.rec.no !== g.handNo || g.phase === 'discard') return;
+    const key = [g.turnId, g.phase, g.board.length, g.runout].join();
+    if (key === s.rec.key) return;
+    s.rec.key = key;
+    const news = Math.min(g.log.length, (g.notes || 0) - s.rec.notes);
+    s.rec.notes = g.notes || 0;
+    s.rec.frames.push({
+      ph: g.phase, b: g.board.length, pot: g.phase === 'showdown' ? g.result.pot : E.potOf(g), t: g.turn, c: g.curBet, n: news ? g.log.slice(-news) : [],
+      p: Object.fromEntries(g.players.filter((p) => p.inHand).map((p) => [p.id, [p.stack, p.bet, +p.folded, +p.allin, p.last]])),
+    });
+  }
+  startRecord(before) {
+    const { s } = this;
+    s.rec = { no: s.g.handNo, before, key: '', notes: (s.g.notes || 0) - 1, frames: [] };
+  }
+  // 끝난 판을 저장하고 점수를 더한다. 판마다 한 번만 불린다.
+  keepHand() {
+    const { s } = this;
+    const { g, rec } = s;
+    if (!rec || rec.no !== g.handNo) return;
+    this.film();
+    const inHand = g.players.filter((p) => p.inHand);
+    s.scores ??= {};
+    for (const p of inHand) {
+      const c = (s.scores[p.id] ??= { id: p.id, name: p.name, hands: 0, wins: 0, best: 0, net: 0 });
+      const got = g.result.wins[p.id] || 0;
+      c.hands++; if (got) c.wins++;
+      c.best = Math.max(c.best, got); c.net += p.stack - rec.before[p.id];
+    }
+    this.ctx.storage.put('h' + rec.no, {
+      no: rec.no, cfg: g.cfg, coin: s.coin, dealerSeat: g.dealerSeat, board: g.board, result: g.result, frames: rec.frames,
+      players: inHand.map((p) => ({ id: p.id, name: p.name, seat: p.seat, cards: p.cards })),
+    });
+    this.ctx.storage.delete('h' + (rec.no - KEEP));
+    const ids = Object.keys(g.result.wins);
+    s.hands = [...(s.hands ?? []), { no: rec.no, pot: g.result.pot, who: ids.map((id) => E.find(g, id).name), how: g.result.hands[ids[0]]?.name ?? '' }].slice(-KEEP);
+    s.rec = null;
+  }
+  // 내 패와 쇼다운에서 공개된 패만 보낸다
+  async replay(ws, id, no) {
+    const h = Number.isInteger(no) ? await this.ctx.storage.get('h' + no) : null;
+    if (!h) return this.tell(ws, { t: 'err', text: '이 판은 더 이상 볼 수 없습니다.' });
+    const players = h.players.map((p) => ({ ...p, cards: p.id === id || h.result.hands[p.id] ? p.cards : p.cards.map(() => null) }));
+    this.tell(ws, { t: 'replay', r: { ...h, me: id, players } });
   }
 
   // ---------- 코인 ----------
@@ -184,7 +250,8 @@ export class Room extends DurableObject {
       }
       if (now >= s.nextAt && this.ready()) {
         for (const p of g.players) if (p.bot) E.rebuy(g, p.id); // 칩이 떨어진 봇은 다시 받는다
-        E.startHand(g);
+        const before = Object.fromEntries(g.players.map((p) => [p.id, p.stack]));
+        if (E.startHand(g)) this.startRecord(before);
       }
     }
     await this.commit();
@@ -196,6 +263,7 @@ export class Room extends DurableObject {
     const { g } = s;
     if (g.phase === 'showdown' && s.doneHand !== g.handNo) {
       s.doneHand = g.handNo;
+      this.keepHand();
       s.nextAt = Date.now() + (s.level === 'tutor' ? 60000 : g.result.shown ? 8000 : 4000); // 튜토리얼은 읽고 직접 넘긴다
       if (s.coin) s.report = { hand: g.handNo, rows: g.players.filter((p) => p.inHand && p.tab).map((p) => ({ seat: p.tab, stack: p.stack, won: g.result.wins[p.id] || 0 })) };
     }
@@ -207,6 +275,7 @@ export class Room extends DurableObject {
     const { g } = s;
     for (const p of g.players) if (!p.left) { if (this.online(p.id)) p.offAt = 0; else p.offAt ||= Date.now(); }
     this.closeHand();
+    this.film();
     if (g.turnId !== s.lastTurn) {
       s.lastTurn = g.turnId;
       s.deadline = Date.now() + g.cfg.turnSec * 1000;
@@ -217,11 +286,12 @@ export class Room extends DurableObject {
     }
     await this.save();
     for (const w of this.ctx.getWebSockets()) {
-      const id = w.readyState === 1 && w.deserializeAttachment()?.id;
-      if (id && E.find(g, id)) this.tell(w, { t: 'state', v: this.view(id) });
+      const { id, watch } = (w.readyState === 1 && w.deserializeAttachment()) || {};
+      if (watch || (id && E.find(g, id))) this.tell(w, { t: 'state', v: this.view(id) });
     }
     if (s.report || s.debts.length) await this.flush();
     if (!g.players.some((p) => !p.left && !p.bot) && !E.inPlay(g) && !s.debts.length && Date.now() - s.born > 10 * 60000) {
+      for (const w of this.ctx.getWebSockets()) if (w.readyState === 1) this.end(w, 'none');
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
       this.s = null;
@@ -259,7 +329,7 @@ export class Room extends DurableObject {
     Object.assign(v, {
       running: s.running, host: s.owner, coin: s.coin,
       left: g.turn || g.phase === 'discard' ? Math.max(0, s.deadline - now) : 0,
-      level: s.level ?? null,
+      level: s.level ?? null, watch: id === null, watchers: this.ctx.getWebSockets().filter((w) => w.readyState === 1 && w.deserializeAttachment()?.watch).length,
       next: g.phase === 'showdown' && this.ready() ? Math.max(0, s.nextAt - now) : 0,
     });
     for (const p of v.players) p.online = !E.find(g, p.id).offAt;

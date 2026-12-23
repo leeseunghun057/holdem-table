@@ -204,7 +204,19 @@ td { border-top: 1px solid var(--line); height: 45px; }
 th:nth-child(n+2), td:nth-child(n+2) { text-align: right; }
 td button + button { margin-left: 6px; }
 td button { min-height: 36px; padding: 0 10px; font-size: 13px; }
-#log { flex: 1; min-height: 80px; overflow: auto; list-style: none; padding: 0; color: var(--dim); font-size: 14px; }
+td small { display: block; font-weight: 400; font-size: 12px; line-height: 1.3; color: var(--dim); }
+.away td { color: var(--dim); }
+.tabs { display: flex; } .tabs button { padding: 0 11px; } .tabs button + button { margin-left: -1px; }
+.tabs [aria-selected=true] { position: relative; border-color: var(--light); font-weight: 700; box-shadow: var(--glow); }
+.pane { flex: 1; min-height: 0; overflow: auto; }
+#past { list-style: none; padding: 0; }
+#past li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); line-height: 1.35; }
+#past small { display: block; color: var(--dim); font-size: 13px; } #past button { min-height: 38px; }
+.pair { display: flex; justify-content: center; gap: 12px; }
+.replay .timer, .replay #start, .replay #bigInvite { display: none; }
+.replay .table::before { border-style: dashed; }
+.film { font-size: 14px; white-space: nowrap; }
+#log { list-style: none; padding: 0; color: var(--dim); font-size: 14px; }
 #toast { position: fixed; inset: calc(64px + var(--st)) auto auto 50%; margin: 0; border: 0; transform: translateX(-50%); background: var(--light); color: #000; font-weight: 700; padding: 10px 16px; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 9; width: max-content; max-width: 90vw; }
 #toast.on { opacity: 1; }
 
@@ -319,6 +331,6 @@ td button { min-height: 36px; padding: 0 10px; font-size: 13px; }
 /* 가장 낮은 화면(아이폰 SE, 사파리 가로): 자리 상자를 낮춘다 */
 @media (max-height: 600px) and (max-width: 599px), (max-height: 360px) {
   .seat { padding: 2px 6px 3px; line-height: 1.2; } .seat .last { min-height: 14px; } .seat .cards { bottom: 3px; }
-  .seat .cards.open { top: 19px; } .seat.show .stack { height: 32px; }
+  .seat .cards.open { top: 17px; --w: 21px; } .seat.show .stack { height: 26px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

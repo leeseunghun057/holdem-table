@@ -40,8 +40,8 @@ export async function api(path, body) {
 
 // ---------- 방 ----------
 export class Room {
-  constructor(code, name, ui) {
-    Object.assign(this, { code, name, ui, v: null, up: false, closed: false, wait: 500 });
+  constructor(code, name, ui, watch = false) {
+    Object.assign(this, { code, name, ui, watch, v: null, up: false, closed: false, wait: 500 });
     this.stop = every(15000, () => this.beat());
     this.onWake = () => { if (!document.hidden && !this.closed) { this.wait = 500; if (this.ws) this.beat(); else this.open(); } };
     document.addEventListener('visibilitychange', this.onWake);
@@ -52,7 +52,7 @@ export class Room {
     clearTimeout(this.retry);
     const ws = this.ws = new WebSocket(`${API.replace('http', 'ws')}/room/${this.code}`);
     this.seen = Date.now();
-    ws.onopen = () => this.send({ t: 'hello', sess: session.get(), guest: guestKey(), name: this.name });
+    ws.onopen = () => this.send({ t: 'hello', sess: session.get(), guest: guestKey(), name: this.name, watch: this.watch });
     ws.onmessage = (e) => {
       if (ws !== this.ws) return;
       this.seen = Date.now();
@@ -62,7 +62,9 @@ export class Room {
         const back = !this.up;
         this.up = true; this.wait = 500; this.v = m.v;
         this.ui.onView(m.v, back);
-      } else if (m.t === 'err') this.ui.onError(m.text);
+      } else if (m.t === 'book') this.ui.onBook(m);
+      else if (m.t === 'replay') this.ui.onReplay(m.r);
+      else if (m.t === 'err') this.ui.onError(m.text);
       else if (m.t === 'end') { this.close(); this.ui.onEnd(m.why); }
     };
     ws.onclose = () => { if (ws === this.ws) this.lost(); };

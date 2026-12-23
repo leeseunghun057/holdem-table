@@ -40,7 +40,7 @@
       <p id="joinInfo" class="fine"></p>
       <label class="nick">이름<input name="name" maxlength="10" autocomplete="nickname" required></label>
       <button class="primary">앉기</button>
-      <button type="button" class="text" id="toCreate">새 방 만들기</button>
+      <div class="pair"><button type="button" class="text" id="toWatch">관전하기</button><button type="button" class="text" id="toCreate">새 방 만들기</button></div>
     </form>
     <form id="createForm">
       <h2>새 방</h2>
@@ -81,7 +81,7 @@
   <header class="bar">
     <button id="invite" type="button" aria-label="초대 링크 복사"><span id="code"></span><small>초대</small></button>
     <p id="info"></p>
-    <button id="menu" type="button">기록</button>
+    <button id="menu" type="button">점수표</button>
   </header>
   <p id="banner" class="banner" role="status" hidden></p>
   <section id="table" class="table" aria-label="테이블">
@@ -99,11 +99,12 @@
   <section id="actions" class="actions" aria-label="행동"></section>
 </main>
 
-<dialog id="sheet">
-  <header><h2>기록</h2><span><button type="button" id="openHands">족보</button> <button type="button" data-close>닫기</button></span></header>
-  <table><thead><tr><th>이름</th><th>칩</th><th>손익</th><th></th></tr></thead><tbody id="ledger"></tbody></table>
-  <ol id="log"></ol>
-  <footer><button id="sit" type="button"></button><button id="leave" type="button">나가기</button></footer>
+<dialog id="sheet" aria-label="점수표와 기록">
+  <header><div class="tabs" role="tablist"><button type="button" role="tab" data-tab="score">점수표</button><button type="button" role="tab" data-tab="past">리플레이</button><button type="button" role="tab" data-tab="log">기록</button></div><button type="button" data-close>닫기</button></header>
+  <div class="pane" data-pane="score"><table><thead><tr><th>이름</th><th>칩</th><th>손익</th><th></th></tr></thead><tbody id="ledger"></tbody></table></div>
+  <div class="pane" data-pane="past"><ol id="past"></ol></div>
+  <div class="pane" data-pane="log"><ol id="log"></ol></div>
+  <footer><button type="button" id="openHands">족보</button><span><button id="sit" type="button"></button> <button id="leave" type="button">나가기</button></span></footer>
 </dialog>
 <dialog id="hands" aria-labelledby="handsTitle">
   <header><h2 id="handsTitle">족보</h2><button type="button" data-close>닫기</button></header>
