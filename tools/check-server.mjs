@@ -143,7 +143,16 @@ await until(() => x1.v.phase === 'preflop' && x2.v.phase === 'preflop', '시간 
 assert.equal(own(x2).length, 2); assert.ok(x1.v.turn);
 for (const x of [x1, x2]) x.send({ t: 'leave' });
 step('파인애플: 한 장 버리기, 시간 초과 자동 버리기');
+// 방 코드: 숫자 4자리, 겹치지 않음, 없는 방을 마구 찾으면 막힘
+const codes = await Promise.all(Array.from({ length: 12 }, () => call('/api/rooms', { coin: false, stack: 2000, blinds: '10/20', turnSec: 20, guest: guest(), name: '갑' })));
+assert.ok(codes.every((r) => /^\d{4}$/.test(r.code))); assert.equal(new Set(codes.map((r) => r.code)).size, 12);
+step('방 코드 숫자 4자리, 중복 없음');
 if (guestOnly) process.exit(0);
+const seen = [];
+for (let i = 0; i < 60 && !seen.includes(429); i++) seen.push((await call('/api/rooms/' + String(i * 137 % 10000).padStart(4, '0'))).status);
+assert.ok(seen.includes(429) && seen.length > 25, '마구 찾기 차단');
+assert.equal((await call('/api/rooms/' + codes[0].code)).status, 429, '막힌 동안에는 있는 방도 알려 주지 않는다');
+step('없는 방 마구 찾기 차단');
 
 assert.ok((await call('/api/rank')).rank.length > 0);
 const np = guest();

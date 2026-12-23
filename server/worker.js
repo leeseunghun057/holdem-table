@@ -4,12 +4,9 @@ import { Room } from './room.js';
 import { guestId, cleanName, STACKS, BLINDS, TURNS } from './shared.js';
 export { Bank, Room };
 
-const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-function newCode() {
-  let s = '';
-  while (s.length < 8) { const v = crypto.getRandomValues(new Uint8Array(1))[0]; if (v < 248) s += ALPHABET[v % 31]; }
-  return s;
-}
+const newCode = () => String(crypto.getRandomValues(new Uint32Array(1))[0] % 10000).padStart(4, '0');
+// 숫자 4자리는 마구 넣어 볼 수 있으니, 없는 방을 자주 찾은 사람은 잠시 막는다
+const MISSES = 30;
 
 export default {
   async fetch(req, env) {
@@ -22,11 +19,15 @@ export default {
     if (!ok) return json({ error: '허용되지 않은 주소입니다.' }, 403);
 
     const bank = env.BANK.get(env.BANK.idFromName('main'));
-    const room = url.pathname.match(/^\/(?:api\/rooms|room)\/([A-HJKMNP-Z2-9]{8})$/);
+    const room = url.pathname.match(/^\/(?:api\/rooms|room)\/(\d{4}|[A-HJKMNP-Z2-9]{8})$/); // 8자리는 2026-12-23 이전에 만든 방
+    const ip = req.headers.get('CF-Connecting-IP') || 'local';
     try {
       if (room) {
+        if ((await bank.tries('miss', ip)) >= MISSES) return json({ error: '없는 방을 너무 많이 찾았습니다. 10분 뒤에 다시 해 주세요.' }, 429);
         const stub = env.ROOM.get(env.ROOM.idFromName(room[1]));
-        if (url.pathname.startsWith('/api/')) return json(await stub.info());
+        const info = await stub.info();
+        if (!info.ok) await bank.allow('miss', ip, MISSES, 600);
+        if (url.pathname.startsWith('/api/')) return json(info);
         if (req.headers.get('Upgrade') !== 'websocket') return json({ error: '잘못된 요청입니다.' }, 426);
         return stub.fetch(req);
       }
@@ -37,7 +38,6 @@ export default {
       if (text.length > 2000) return json({ error: '요청이 너무 큽니다.' }, 413);
       const body = JSON.parse(text || '{}');
       const sess = (req.headers.get('Authorization') || '').replace(/^Bearer /, '');
-      const ip = req.headers.get('CF-Connecting-IP') || 'local';
       switch (url.pathname) {
         case '/api/signup': return json(await bank.signup(String(body.name ?? ''), String(body.pw ?? ''), ip));
         case '/api/login': return json(await bank.login(String(body.name ?? ''), String(body.pw ?? ''), ip));
@@ -60,9 +60,11 @@ export default {
           if (!(await bank.allow('room', ip, 60, 3600))) return json({ error: '방을 너무 많이 만들었습니다. 잠시 뒤에 다시 해 주세요.' }, 429);
           const owner = user ? user.id : await guestId(body.guest);
           if (!owner) return json({ error: '잘못된 요청입니다.' });
-          const code = newCode();
-          await env.ROOM.get(env.ROOM.idFromName(code)).init(code, { stack, sb, bb, turnSec, pineapple }, coin, owner);
-          return json({ code });
+          for (let i = 0; i < 40; i++) { // 쓰고 있는 번호면 다시 뽑는다
+            const code = newCode();
+            if (await env.ROOM.get(env.ROOM.idFromName(code)).init(code, { stack, sb, bb, turnSec, pineapple }, coin, owner)) return json({ code });
+          }
+          return json({ error: '지금은 열린 방이 너무 많습니다. 잠시 뒤에 다시 해 주세요.' }, 503);
         }
         default: return json({ error: '없는 주소입니다.' }, 404);
       }

@@ -22,7 +22,7 @@ export function guestKey() {
   return k;
 }
 export const cleanName = (s) => [...String(s ?? '').replace(/[\p{C}\s]+/gu, ' ').trim()].slice(0, 10).join('');
-export const cleanCode = (s) => { const c = String(s).toUpperCase().replace(/[^A-Z0-9]/g, ''); return /^[A-HJKMNP-Z2-9]{8}$/.test(c) ? c : null; };
+export const cleanCode = (s) => { const c = String(s).toUpperCase().replace(/[^A-Z0-9]/g, ''); return /^(\d{4}|[A-HJKMNP-Z2-9]{8})$/.test(c) ? c : null; };
 
 // 실패해도 던지지 않고 { error }를 돌려준다
 export async function api(path, body) {

@@ -43,6 +43,9 @@ export class Bank extends DurableObject {
     this.sql.exec('INSERT INTO limits VALUES(?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1', k, now + secs * 1000);
     return this.row('SELECT n FROM limits WHERE k = ?', k).n <= max;
   }
+  async tries(kind, who) {
+    return this.row('SELECT n FROM limits WHERE k = ? AND exp > ?', kind + ':' + (await sha(this.pepper + who)).slice(0, 24), Date.now())?.n ?? 0;
+  }
 
   async open(uid) {
     const s = random(32);
@@ -67,7 +70,7 @@ export class Bank extends DurableObject {
     if (!(await this.allow('try', ip, 40, 900))) return { error: '시도가 너무 많습니다. 15분 뒤에 다시 해 주세요.' };
     const key = name.toLowerCase();
     if (this.row('SELECT 1 FROM users WHERE key = ?', key)) return { error: '이미 있는 아이디입니다.' };
-    if (!(await this.allow('signup', ip, 10, 86400))) return { error: '오늘은 계정을 더 만들 수 없습니다.' };
+    if (!(await this.allow('signup', ip, this.env.DEV === '1' ? 1000 : 10, 86400))) return { error: '오늘은 계정을 더 만들 수 없습니다.' };
     const salt = random(16);
     const hash = await derive(pw, salt);
     if (this.row('SELECT 1 FROM users WHERE key = ?', key)) return { error: '이미 있는 아이디입니다.' };

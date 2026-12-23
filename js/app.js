@@ -107,7 +107,7 @@ function enter(code, name) {
   history.replaceState(null, '', '#' + code);
   sessionStorage.setItem('ht.in', code);
   $('home').hidden = true; $('room').hidden = false;
-  $('code').textContent = `${code.slice(0, 4)} ${code.slice(4)}`;
+  $('code').textContent = code;
   for (const id of ['seats', 'hero', 'actions', 'board', 'info']) $(id).replaceChildren();
   $('pot').textContent = $('count').textContent = '';
   $('start').hidden = $('bigInvite').hidden = $('banner').hidden = true;
@@ -139,7 +139,7 @@ $('joinForm').onsubmit = (e) => {
 $('codeForm').onsubmit = (e) => {
   e.preventDefault();
   const code = cleanCode(e.target.elements.code.value);
-  if (code) location.hash = code; else $('homeMsg').textContent = '방 코드는 영문과 숫자 8자리입니다.';
+  if (code) location.hash = code; else $('homeMsg').textContent = '방 코드는 숫자 4자리입니다.';
 };
 $('toCreate').onclick = () => { history.replaceState(null, '', location.pathname + location.search); home(); };
 addEventListener('hashchange', () => { if (!room) home(); });
@@ -207,6 +207,7 @@ async function loadFriends() {
   const now = JSON.stringify(r);
   if (now === friendsDrawn) return; // 바뀐 게 없으면 누르던 버튼을 건드리지 않는다
   friendsDrawn = now;
+  $('friendHint').hidden = r.friends.length > 0;
   const line = (name, sub, ...buttons) => el('li', '', el('div', '', el('b', '', name), el('small', '', sub)), ...buttons);
   const group = (title, items) => (items.length ? [el('h3', '', title), el('ul', '', ...items)] : []);
   $('friendList').replaceChildren(
@@ -244,7 +245,7 @@ $('openRank').onclick = async () => {
   $('rank').showModal();
   const r = await api('/api/rank');
   if (r.error) { $('rankRows').append(el('tr', '', el('td', '', r.error))); return; }
-  $('rankRows').replaceChildren(...r.rank.map((u, i) => el('tr', u.name === me?.name ? 'self' : '', el('td', '', el('span', 'no', `${i + 1}`), u.name), el('td', '', won(u.coins)), el('td', '', won(u.wins)))));
+  $('rankRows').replaceChildren(...r.rank.map((u, i) => ((i < 10 || u.name === me?.name) && el('tr', u.name === me?.name ? 'self' : '', el('td', '', el('span', 'no', `${i + 1}`), u.name), el('td', '', won(u.coins)), el('td', '', won(u.wins))))).filter(Boolean));
 };
 
 // 게임 중 휴대폰 화면이 꺼지면 연결이 끊기므로 켜 둔다

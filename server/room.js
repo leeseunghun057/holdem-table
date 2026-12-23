@@ -19,8 +19,10 @@ export class Room extends DurableObject {
   run(fn) { const p = this.queue.then(fn); this.queue = p.catch((e) => console.error(e)); return p; }
 
   async init(code, cfg, coin, owner) {
+    if (this.s) return false; // 이미 쓰고 있는 번호
     this.s = { code, coin, owner, g: E.createGame(cfg), running: false, banned: [], debts: [], born: Date.now(), nextAt: 0, deadline: 0, stepAt: 0, doneHand: 0, lastTurn: 0 };
     await this.save();
+    return true;
   }
   info() {
     const { s } = this;

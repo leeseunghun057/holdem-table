@@ -18,7 +18,7 @@
 <main id="home" class="home">
   <header class="plane">
     <div class="ghost" aria-hidden="true"><b>A</b><i>♠&#xFE0E;</i></div>
-    <h1>홀덤<br>테이블</h1>
+    <h1><span>홀덤</span> <span>테이블</span></h1>
     <p><span>링크 하나로 최대 8명.</span> <span>설치 없이 바로 앉습니다.</span></p>
   </header>
   <section class="entry">
@@ -38,12 +38,12 @@
     <form id="createForm">
       <h2>새 방</h2>
       <fieldset class="kind"><legend>방 종류</legend>
-        <label><input type="radio" name="kind" value="coin"><span>코인 방<small>내 코인으로, 결과가 저장됩니다</small></span></label>
-        <label><input type="radio" name="kind" value="free" checked><span>연습 방<small>공짜 칩으로, 손님도 됩니다</small></span></label>
+        <label><input type="radio" name="kind" value="coin"><span>코인 방<small>결과가 저장됩니다</small></span></label>
+        <label><input type="radio" name="kind" value="free" checked><span>연습 방<small>공짜 칩, 손님도 가능</small></span></label>
       </fieldset>
       <fieldset class="kind"><legend>게임 규칙</legend>
         <label><input type="radio" name="rule" value="holdem" checked><span>홀덤<small>2장을 받습니다</small></span></label>
-        <label><input type="radio" name="rule" value="pineapple"><span>파인애플<small>3장을 받고 한 장 버립니다</small></span></label>
+        <label><input type="radio" name="rule" value="pineapple"><span>파인애플<small>3장 받고 한 장 버림</small></span></label>
       </fieldset>
       <label class="nick">이름<input name="name" maxlength="10" autocomplete="nickname" required></label>
       <div class="row">
@@ -54,11 +54,11 @@
       <button class="primary">방 만들기</button>
     </form>
     <form id="codeForm">
-      <label>방 코드로 참가<input name="code" maxlength="9" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="8자리"></label>
+      <label><span class="lb">방 코드로 참가</span><input name="code" maxlength="4" inputmode="numeric" pattern="[0-9]{4}" title="숫자 4자리" autocomplete="off" placeholder="방 코드 4자리"></label>
       <button>찾기</button>
     </form>
     <p id="homeMsg" class="msg" role="alert"></p>
-    <p class="fine">코인과 칩은 가상이며 돈과 바꿀 수 없습니다. 가입하면 10,000, 매일 처음 접속하면 2,000 코인을 받습니다.</p>
+    <p class="fine">가상 코인이라 돈과 바꿀 수 없습니다. 가입하면 10,000, 매일 2,000 코인을 받습니다.</p>
   </section>
 </main>
 
@@ -122,7 +122,7 @@
   </form>
   <p id="friendMsg" class="msg" role="alert"></p>
   <div id="friendList"></div>
-  <p class="fine">친구가 되면 서로의 코인과 지금 있는 코인 방이 보이고, 그 방에 바로 참가할 수 있습니다.</p>
+  <p class="fine" id="friendHint">친구가 되면 서로의 코인과 지금 있는 코인 방이 보이고, 그 방에 바로 참가할 수 있습니다.</p>
 </dialog>
 
 <dialog id="rank" aria-labelledby="rankTitle">
