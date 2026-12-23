@@ -20,12 +20,12 @@ function sit(code, hello) {
 const until = async (f, what, ms = 8000) => { const t = Date.now(); while (!f()) { if (Date.now() - t > ms) throw new Error('시간 초과: ' + what); await sleep(20); } };
 const step = (name) => console.log('ok', name);
 
-const guestOnly = process.argv[3] === 'guest'; // 가입 없이 손님 방만 시험한다(운영 서버의 하루 가입 수를 쓰지 않게)
+const guestOnly = process.argv[3] === 'guest'; // 가입 없이 손님 방만 시험한다(운영 서버에 시험 계정을 남기지 않게)
 const pws = [guest(), guest(), guest()];
 const names = ['가' + tag, '나' + tag, '다' + tag];
 const users = [];
 if (!guestOnly) {
-for (let i = 0; i < 3; i++) { const r = await call('/api/signup', { name: names[i], pw: pws[i] }); assert.equal(r.error, undefined); assert.equal(r.me.coins, 10000); users.push(r.sess); }
+for (let i = 0; i < 3; i++) { const r = await call('/api/signup', { name: names[i], pw: pws[i] }); assert.equal(r.error, undefined); assert.equal(r.me.coins, 100000); users.push(r.sess); }
 assert.match((await call('/api/signup', { name: names[0].toUpperCase(), pw: pws[0] })).error, /이미/);
 assert.match((await call('/api/signup', { name: 'x', pw: pws[0] })).error, /아이디/);
 assert.match((await call('/api/signup', { name: 'ok' + tag, pw: 'short' })).error, /8자/);
@@ -33,6 +33,10 @@ assert.match((await call('/api/login', { name: names[0], pw: 'wrong-wrong' })).e
 assert.equal((await call('/api/login', { name: names[0], pw: pws[0] })).me.name, names[0]);
 assert.equal((await call('/api/me', {}, 'f'.repeat(64))).me, null);
 assert.equal((await call('/api/me', {}, users[0], 'https://evil.example')).status, 403);
+for (let i = 0; i < 12; i++) { // 하루 가입 수 제한이 없다
+  const r = await call('/api/signup', { name: `m${i}` + tag, pw: pws[0] }, undefined, Origin, 'm' + tag); assert.equal(r.error, undefined);
+  await call('/api/delete', { pw: pws[0] }, r.sess, Origin, 'm' + tag);
+}
 step('가입·로그인·중복·잘못된 비밀번호·남의 사이트 차단');
 
 const F = (path, i, name) => call('/api/friends' + path, { name }, users[i]);
@@ -46,7 +50,7 @@ assert.deepEqual((await F('', 0)).friends, [], '수락 전에는 아무것도 �
 assert.deepEqual((await F('', 0)).sent, [names[1]]);
 assert.equal((await F('/add', 1, names[0])).ok, true);
 assert.match((await F('/add', 1, names[0])).error, /이미 친구/);
-assert.deepEqual((await F('', 0)).friends, [{ name: names[1], coins: 10000, room: null }]);
+assert.deepEqual((await F('', 0)).friends, [{ name: names[1], coins: 100000, room: null }]);
 await F('/add', 2, names[0]); await F('/drop', 0, names[2]);
 assert.deepEqual((await F('', 2)), { status: 200, friends: [], asks: [], sent: [] }, '거절하면 양쪽에서 사라진다');
 step('친구 신청·수락·거절, 수락 전 정보 숨김');
@@ -63,19 +67,18 @@ assert.equal((await F('', 1)).friends[0].name, nn); assert.match((await F('/add'
 assert.ok((await call('/api/rank')).rank.some((r) => r.name === nn) || (await call('/api/rank')).rank.length === 20);
 step('닉네임 변경, 중복·사칭 막기, 아이디 로그인 유지');
 
-const cfg = { coin: true, stack: 5000, blinds: '50/100', turnSec: 20 };
+const cfg = { coin: true, stack: 50000, blinds: '50/100', turnSec: 20 };
 assert.match((await call('/api/rooms', cfg)).error, /로그인/);
-assert.match((await call('/api/rooms', { ...cfg, stack: 50000 }, users[0])).error, /부족/);
 assert.match((await call('/api/rooms', { ...cfg, stack: 777 }, users[0])).error, /설정/);
 const { code } = await call('/api/rooms', cfg, users[0]);
 const g0 = sit(code, { guest: guest(), name: '손님' });
 await until(() => g0.end, '손님 거절'); assert.equal(g0.end, 'login');
 const T = users.map((sess) => sit(code, { sess }));
 await until(() => T.every((c) => c.v?.players.length === 3), '입장');
-assert.equal((await me(users[0])).coins, 5000);
-assert.equal((await me(users[0])).seats[0].amount, 5000);
+assert.equal((await me(users[0])).coins, 50000);
+assert.equal((await me(users[0])).seats[0].amount, 50000);
 assert.equal((await F('', 0)).friends[0].room, code, '친구가 있는 방이 보인다');
-step('코인 방 입장료 차감, 손님·잔액 부족 거절');
+step('코인 방 입장료 차감, 손님 거절');
 
 assert.ok(T[1].v.players.some((p) => p.name === nn), '방에서도 닉네임으로 보인다');
 const n2 = '달' + tag; await N(0, n2); T[0].ws.close(); T[0] = sit(code, { sess: users[0] });
@@ -104,27 +107,28 @@ await until(() => a.v.phase === 'showdown', '올인 자동 진행', 12000);
 await sleep(500);
 const sessOf = (x) => users[T.indexOf(x)];
 const total = async () => { let n = 0; for (const u of users) { const m = await me(u); n += m.coins + m.seats.reduce((s, x) => s + x.amount, 0); } return n; };
-assert.equal(await total(), 30000, '코인 총량 보존');
+assert.equal(await total(), 300000, '코인 총량 보존');
 assert.equal((await me(sessOf(c))).seats.length, 0, '판 도중 나간 사람도 정산');
 assert.equal((await me(sessOf(a))).hands, 1);
-step('올인 자동 진행, 도중 퇴장 정산, 전적, 코인 총량 30,000 보존');
+step('올인 자동 진행, 도중 퇴장 정산, 전적, 코인 총량 300,000 보존');
 
-// 파산한 사람의 다시 받기(잔액 5,000 → 0), 그다음은 거절
+// 파산한 사람의 다시 받기(잔액 50,000 → 0), 그다음은 거절
 const broke = [a, b].find((x) => x.v.players.find((p) => p.id === x.v.me).stack === 0);
 if (broke) {
   broke.send({ t: 'rebuy' });
   await until(() => broke.v.players.find((p) => p.id === broke.v.me).stack > 0, '다시 받기');
   assert.equal((await me(sessOf(broke))).coins, 0);
-  assert.equal(await total(), 30000);
-  step('코인으로 다시 받기');
+  assert.equal(await total(), 300000);
+  assert.match((await call('/api/rooms', cfg, sessOf(broke))).error, /부족/);
+  step('코인으로 다시 받기, 잔액 부족 거절');
 }
 // 방장이 나가면 방장이 넘어간다. 모두 나가면 전부 정산된다.
 const boss = [a, b].find((x) => x.v.me === x.v.host) ?? a, rest = boss === a ? b : a;
 boss.send({ t: 'leave' }); await until(() => rest.v.host === rest.v.me, '방장 넘김');
 rest.send({ t: 'leave' }); await until(() => rest.end === 'left', '나가기'); await sleep(500);
 let sumCoins = 0; for (const u of users) { const m = await me(u); assert.equal(m.seats.length, 0); sumCoins += m.coins; }
-assert.equal(sumCoins, 30000);
-step('방장 이전, 모두 나간 뒤 코인 30,000 정산');
+assert.equal(sumCoins, 300000);
+step('방장 이전, 모두 나간 뒤 코인 300,000 정산');
 
 }
 // 연습 방: 손님끼리, 새로 연결해도 같은 자리, 코인과 무관

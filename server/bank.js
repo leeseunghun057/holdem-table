@@ -3,7 +3,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { hex, sha } from './shared.js';
 
-const START = 10000;
+const START = 100000;
 const DAILY = 2000;
 const SESSION = 90 * 864e5;
 const ROUNDS = 100000; // Workers가 허용하는 PBKDF2 최대 반복
@@ -77,7 +77,6 @@ export class Bank extends DurableObject {
     if (!(await this.allow('try', ip, 40, 900))) return { error: '시도가 너무 많습니다. 15분 뒤에 다시 해 주세요.' };
     const key = keyOf(name);
     if (this.byName(name)) return { error: '이미 있는 아이디입니다.' };
-    if (!(await this.allow('signup', ip, this.env.DEV === '1' ? 1000 : 10, 86400))) return { error: '오늘은 계정을 더 만들 수 없습니다.' };
     const salt = random(16);
     const hash = await derive(pw, salt);
     if (this.byName(name)) return { error: '이미 있는 아이디입니다.' };
