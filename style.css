@@ -56,6 +56,7 @@ button.text { border-color: transparent; color: var(--dim); text-decoration: und
 .wallet button { padding: 0 12px; white-space: nowrap; }
 #resume p { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; }
 .kind { border: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; }
+.kind.three { grid-template-columns: repeat(3, 1fr); } .kind.three span { padding-inline: 10px 4px; }
 .kind legend { padding: 0 0 6px; font-size: 13px; color: var(--dim); }
 .entry .kind label { display: block; position: relative; font-size: 16px; cursor: pointer; }
 .entry .kind input { position: absolute; inset: 0; height: 100%; opacity: 0; cursor: pointer; }

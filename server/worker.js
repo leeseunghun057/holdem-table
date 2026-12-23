@@ -49,7 +49,8 @@ export default {
         case '/api/friends/add': return json(await bank.addFriend(sess, String(body.name ?? '')));
         case '/api/friends/drop': return json(await bank.dropFriend(sess, String(body.name ?? '')));
         case '/api/rooms': {
-          const stack = +body.stack, blinds = String(body.blinds), turnSec = +body.turnSec, coin = !!body.coin, pineapple = body.pineapple === true;
+          const stack = +body.stack, blinds = String(body.blinds), turnSec = +body.turnSec, coin = !!body.coin, pineapple = body.pineapple === true, bots = coin ? 0 : +(body.bots ?? 0);
+          if (!Number.isInteger(bots) || bots < 0 || bots > 7) return json({ error: '봇은 1~7명까지입니다.' });
           if (!STACKS.includes(stack) || !BLINDS.includes(blinds) || !TURNS.includes(turnSec)) return json({ error: '방 설정이 올바르지 않습니다.' });
           const [sb, bb] = blinds.split('/').map(Number);
           if (bb * 20 > stack) return json({ error: '시작 칩은 큰 블라인드의 20배 이상이어야 합니다.' });
@@ -62,7 +63,7 @@ export default {
           if (!owner) return json({ error: '잘못된 요청입니다.' });
           for (let i = 0; i < 40; i++) { // 쓰고 있는 번호면 다시 뽑는다
             const code = newCode();
-            if (await env.ROOM.get(env.ROOM.idFromName(code)).init(code, { stack, sb, bb, turnSec, pineapple }, coin, owner)) return json({ code });
+            if (await env.ROOM.get(env.ROOM.idFromName(code)).init(code, { stack, sb, bb, turnSec, pineapple }, coin, owner, bots)) return json({ code });
           }
           return json({ error: '지금은 열린 방이 너무 많습니다. 잠시 뒤에 다시 해 주세요.' }, 503);
         }

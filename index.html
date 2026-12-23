@@ -44,9 +44,10 @@
     </form>
     <form id="createForm">
       <h2>새 방</h2>
-      <fieldset class="kind"><legend>방 종류</legend>
-        <label><input type="radio" name="kind" value="coin"><span>코인 방<small>결과가 저장됩니다</small></span></label>
-        <label><input type="radio" name="kind" value="free" checked><span>연습 방<small>공짜 칩, 손님도 가능</small></span></label>
+      <fieldset class="kind three"><legend>방 종류</legend>
+        <label><input type="radio" name="kind" value="coin"><span>코인 방<small>결과가 저장됨</small></span></label>
+        <label><input type="radio" name="kind" value="free" checked><span>연습 방<small>친구와 공짜 칩</small></span></label>
+        <label><input type="radio" name="kind" value="bot"><span>봇 연습<small>혼자서 봇과</small></span></label>
       </fieldset>
       <fieldset class="kind"><legend>게임 규칙</legend>
         <label><input type="radio" name="rule" value="holdem" checked><span>홀덤<small>2장을 받습니다</small></span></label>
@@ -56,7 +57,8 @@
       <div class="row">
         <label>시작 칩<select name="stack"><option value="2000">2,000</option><option value="5000" selected>5,000</option><option value="10000">10,000</option><option value="20000">20,000</option><option value="50000">50,000</option></select></label>
         <label>블라인드<select name="blinds"><option>10/20</option><option selected>25/50</option><option>50/100</option><option>100/200</option><option>250/500</option></select></label>
-        <label>제한 시간<select name="turn"><option value="20">20초</option><option value="30" selected>30초</option><option value="60">60초</option></select></label>
+        <label id="botBox" hidden>봇 수<select name="bots"><option value="1">1명</option><option value="2">2명</option><option value="3" selected>3명</option><option value="5">5명</option><option value="7">7명</option></select></label>
+        <label id="turnBox">제한 시간<select name="turn"><option value="20">20초</option><option value="30" selected>30초</option><option value="60">60초</option></select></label>
       </div>
       <button class="primary">방 만들기</button>
     </form>

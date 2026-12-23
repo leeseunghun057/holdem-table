@@ -60,14 +60,22 @@ async function lookUp(code) {
 // 이름은 손님만 적는다. 코인 방은 아이디가 이름이다.
 function drawNick() {
   for (const n of document.querySelectorAll('.nick')) {
-    n.hidden = !!me || (n.closest('form').id === 'joinForm' && !!joinInfo?.coin);
+    const bot = n.closest('form').id === 'createForm' && $('createForm').elements.kind.value === 'bot';
+    n.hidden = !!me || bot || (n.closest('form').id === 'joinForm' && !!joinInfo?.coin);
     n.querySelector('input').required = !n.hidden;
   }
+}
+function drawKind() {
+  const bot = $('createForm').elements.kind.value === 'bot';
+  $('botBox').hidden = !bot; $('turnBox').hidden = bot;
+  $('createForm').querySelector('.primary').textContent = bot ? '봇과 시작' : '방 만들기';
+  drawNick();
 }
 function drawUser() {
   $('guestBox').hidden = !!me; $('userBox').hidden = !me;
   drawNick();
-  if (!me) { if (!session.get()) $('createForm').elements.kind.value = 'free'; $('resume').hidden = true; return; }
+  if (!me) { if (!session.get() && $('createForm').elements.kind.value === 'coin') $('createForm').elements.kind.value = 'free'; drawKind(); $('resume').hidden = true; return; }
+  drawKind();
   $('userName').textContent = me.name;
   $('coins').textContent = won(me.coins);
   $('openFriends').textContent = me.asks ? `친구 ${me.asks}` : '친구';
@@ -121,15 +129,16 @@ $('createForm').onsubmit = async (e) => {
   const f = e.target.elements;
   const coin = f.kind.value === 'coin';
   if (coin && !me) return openAuth('signup');
-  const name = takeName(e.target);
+  const bot = f.kind.value === 'bot';
+  const name = bot ? me?.name || localStorage.getItem('ht.name') || '나' : takeName(e.target);
   if (!name) return;
   $('homeMsg').textContent = '';
   e.submitter.disabled = true;
-  const r = await api('/api/rooms', { coin, pineapple: f.rule.value === 'pineapple', stack: +f.stack.value, blinds: f.blinds.value, turnSec: +f.turn.value, guest: guestKey(), name });
+  const r = await api('/api/rooms', { coin, pineapple: f.rule.value === 'pineapple', stack: +f.stack.value, blinds: f.blinds.value, turnSec: bot ? 60 : +f.turn.value, bots: bot ? +f.bots.value : 0, guest: guestKey(), name });
   e.submitter.disabled = false;
   if (r.error) $('homeMsg').textContent = r.error; else enter(r.code, name);
 };
-for (const r of document.querySelectorAll('input[name=kind]')) r.onchange = () => { if (r.value === 'coin' && !me) openAuth('signup'); };
+for (const r of document.querySelectorAll('input[name=kind]')) r.onchange = () => { drawKind(); if (r.value === 'coin' && !me) openAuth('signup'); };
 $('joinForm').onsubmit = (e) => {
   e.preventDefault();
   if (joinInfo?.coin && !me) return openAuth('signup');
@@ -160,7 +169,7 @@ function openAuth(mode) {
 }
 $('openAuth').onclick = () => openAuth('login');
 $('authSwap').onclick = () => openAuth(authMode === 'login' ? 'signup' : 'login');
-$('auth').onclose = () => { $('authForm').elements.pw.value = ''; if (!me) $('createForm').elements.kind.value = 'free'; };
+$('auth').onclose = () => { $('authForm').elements.pw.value = ''; if (!me && $('createForm').elements.kind.value === 'coin') $('createForm').elements.kind.value = 'free'; drawKind(); };
 $('authForm').onsubmit = async (e) => {
   e.preventDefault();
   const f = e.target.elements;
@@ -323,7 +332,7 @@ function render() {
   const best = winCards(v);
   const cls = (c) => (best ? (best.has(c) ? 'best' : 'off') : '');
 
-  $('info').replaceChildren(el('span', '', `${v.coin ? '코인 방' : '연습 방'}${v.cfg.pineapple ? ' 파인애플' : ''} ${won(v.cfg.sb)}/${won(v.cfg.bb)}`), ' ', el('span', '', v.handNo ? `${v.handNo}번째 판` : ''));
+  $('info').replaceChildren(el('span', '', `${v.coin ? '코인 방' : v.bots ? '봇 연습' : '연습 방'}${v.cfg.pineapple ? ' 파인애플' : ''} ${won(v.cfg.sb)}/${won(v.cfg.bb)}`), ' ', el('span', '', v.handNo ? `${v.handNo}번째 판` : ''));
   $('pot').textContent = v.pot ? `팟 ${won(v.pot)}` : '';
 
   const i = v.players.indexOf(mine);
@@ -384,6 +393,7 @@ function statusText(v) {
     const w = Object.keys(v.result.wins);
     const how = v.result.shown && v.result.hands[w[0]] ? `, ${v.result.hands[w[0]].name}` : '';
     const text = `${w.map(name).join(', ')} 승리${how}`;
+    if (v.bots && !v.players.find((p) => p.id === v.me).stack) return `${text}. 칩을 다시 받으면 이어집니다.`;
     return clock.nextEnd ? text : `${text}. 칩이 있는 사람이 둘 이상이면 다음 판을 시작합니다.`;
   }
   if (v.phase === 'idle') {
@@ -512,5 +522,5 @@ for (const k of Object.keys(localStorage)) if (k.startsWith('ht.host.') || k ===
 home();
 const back = codeInUrl();
 const wasIn = back && sessionStorage.getItem('ht.in') === back;
-if (wasIn && (session.get() || localStorage.getItem('ht.name'))) enter(back, localStorage.getItem('ht.name'));
+if (wasIn) enter(back, localStorage.getItem('ht.name') || '나');
 refresh();

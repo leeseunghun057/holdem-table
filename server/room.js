@@ -3,6 +3,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import * as E from '../js/engine.js';
 import { guestId, cleanName, hex } from './shared.js';
+import { BOTS, chooseDiscard, decide } from './bot.js';
 
 const STALE = 75000; // 이만큼 신호가 없으면 끊긴 것으로 본다(클라이언트는 15초마다 ping)
 const AWAY = 5 * 60000; // 이만큼 돌아오지 않으면 자리를 정리하고 코인을 돌려준다
@@ -18,9 +19,11 @@ export class Room extends DurableObject {
   // 계정 서버를 기다리는 동안 다른 메시지가 끼어들지 않게 한 줄로 세운다
   run(fn) { const p = this.queue.then(fn); this.queue = p.catch((e) => console.error(e)); return p; }
 
-  async init(code, cfg, coin, owner) {
+  async init(code, cfg, coin, owner, bots = 0) {
     if (this.s) return false; // 이미 쓰고 있는 번호
     this.s = { code, coin, owner, g: E.createGame(cfg), running: false, banned: [], debts: [], born: Date.now(), nextAt: 0, deadline: 0, stepAt: 0, doneHand: 0, lastTurn: 0 };
+    if (!coin) for (const [i, b] of BOTS.slice(0, bots).entries()) E.addPlayer(this.s.g, 'b' + i, b.name).bot = true;
+    if (bots) this.s.running = true; // 봇 연습은 앉으면 바로 시작한다
     await this.save();
     return true;
   }
@@ -48,7 +51,22 @@ export class Room extends DurableObject {
 
   sockets(id) { return this.ctx.getWebSockets().filter((w) => w.readyState === 1 && w.deserializeAttachment()?.id === id); }
   online(id) {
+    if (id[0] === 'b') return true; // 봇
     return this.sockets(id).some((w) => Date.now() - Math.max(+(this.ctx.getWebSocketAutoResponseTimestamp(w) ?? 0), w.deserializeAttachment().at) < STALE);
+  }
+  // 놀고 있는 사람이 하나는 있어야 새 판을 연다. 봇끼리만 돌지 않게.
+  ready() { return this.s.running && E.canStart(this.s.g) && this.s.g.players.some((p) => !p.bot && !p.left && !p.sitOut && p.stack > 0); }
+  botTurn() {
+    const { g } = this.s;
+    return g.players.some((p) => p.bot && (g.turn === p.id || E.mustDiscard(g, p)));
+  }
+  playBots() {
+    const { g } = this.s;
+    for (const p of g.players) if (p.bot && E.mustDiscard(g, p)) E.discard(g, p.id, chooseDiscard(p.cards));
+    const p = g.turn && E.find(g, g.turn);
+    if (!p?.bot || g.turnId !== this.s.lastTurn) return; // 방금 넘어온 차례는 생각할 시간을 둔다
+    const m = decide(E.viewFor(g, p.id), BOTS[+p.id.slice(1)]);
+    if (!E.act(g, p.id, m.type, m.amount)) E.act(g, p.id, E.legal(g, p.id).call ? 'fold' : 'check');
   }
   tell(ws, m) { try { ws.send(JSON.stringify(m)); } catch { /* 닫히는 중 */ } }
   end(ws, why) { ws.serializeAttachment({ id: null, at: 0 }); this.tell(ws, { t: 'end', why }); ws.close(1000); }
@@ -133,7 +151,7 @@ export class Room extends DurableObject {
     if (!p || p.left) return;
     E.removePlayer(s.g, id);
     if (!s.g.players.includes(p)) this.pay(p); // 판에 끼어 있었다면 판이 끝난 뒤 commit에서 정산한다
-    if (s.owner === id) s.owner = (s.g.players.find((x) => !x.left && this.online(x.id)) ?? s.g.players.find((x) => !x.left))?.id ?? id;
+    if (s.owner === id) s.owner = (s.g.players.find((x) => !x.left && !x.bot && this.online(x.id)) ?? s.g.players.find((x) => !x.left && !x.bot))?.id ?? id;
   }
 
   // ---------- 진행 ----------
@@ -142,7 +160,8 @@ export class Room extends DurableObject {
     if (!s) return;
     const { g } = s;
     const now = Date.now();
-    if (g.runout) { if (now >= s.stepAt) { E.step(g); s.stepAt = now + 1300; } }
+    if (this.botTurn() && now >= s.botAt) this.playBots();
+    else if (g.runout) { if (now >= s.stepAt) { E.step(g); s.stepAt = now + 1300; } }
     else if (g.phase === 'discard') { if (now >= s.deadline + 600) for (const p of g.players) E.autoDiscard(g, p); }
     else if (g.turn && now >= s.deadline + 600) {
       const p = E.find(g, g.turn);
@@ -162,7 +181,10 @@ export class Room extends DurableObject {
         if (p.offAt && !p.sitOut) p.sitOut = p.away = true;
         else if (!p.offAt && p.away) p.sitOut = p.away = false;
       }
-      if (s.running && now >= s.nextAt) E.startHand(g);
+      if (now >= s.nextAt && this.ready()) {
+        for (const p of g.players) if (p.bot) E.rebuy(g, p.id); // 칩이 떨어진 봇은 다시 받는다
+        E.startHand(g);
+      }
     }
     await this.commit();
   }
@@ -188,6 +210,9 @@ export class Room extends DurableObject {
       s.lastTurn = g.turnId;
       s.deadline = Date.now() + g.cfg.turnSec * 1000;
       s.stepAt = Date.now() + 1300;
+      // 사람이 접은 판은 빨리 넘긴다
+      const watching = !g.players.some((p) => !p.bot && p.inHand && !p.folded);
+      s.botAt = Date.now() + (watching ? 350 : 900 + Math.random() * 1200);
     }
     await this.save();
     for (const w of this.ctx.getWebSockets()) {
@@ -195,7 +220,7 @@ export class Room extends DurableObject {
       if (id && E.find(g, id)) this.tell(w, { t: 'state', v: this.view(id) });
     }
     if (s.report || s.debts.length) await this.flush();
-    if (!g.players.some((p) => !p.left) && !E.inPlay(g) && !s.debts.length && Date.now() - s.born > 10 * 60000) {
+    if (!g.players.some((p) => !p.left && !p.bot) && !E.inPlay(g) && !s.debts.length && Date.now() - s.born > 10 * 60000) {
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
       this.s = null;
@@ -219,7 +244,8 @@ export class Room extends DurableObject {
     if (s.debts.length || s.report) at.push(now + 10000);
     if (g.runout) at.push(s.stepAt);
     else if (g.turn || g.phase === 'discard') at.push(s.deadline + 700);
-    else if (s.running && E.canStart(g)) at.push(s.nextAt);
+    else if (this.ready()) at.push(s.nextAt);
+    if (this.botTurn()) at.push(s.botAt ?? 0);
     for (const p of g.players) if (p.offAt && !p.left) at.push(p.offAt + AWAY);
     await Promise.all([this.ctx.storage.put('s', s), this.ctx.storage.setAlarm(Math.max(now + 50, Math.min(...at)))]);
   }
@@ -232,7 +258,8 @@ export class Room extends DurableObject {
     Object.assign(v, {
       running: s.running, host: s.owner, coin: s.coin,
       left: g.turn || g.phase === 'discard' ? Math.max(0, s.deadline - now) : 0,
-      next: g.phase === 'showdown' && s.running && E.canStart(g) ? Math.max(0, s.nextAt - now) : 0,
+      bots: g.players.some((p) => p.bot),
+      next: g.phase === 'showdown' && this.ready() ? Math.max(0, s.nextAt - now) : 0,
     });
     for (const p of v.players) p.online = !E.find(g, p.id).offAt;
     return v;

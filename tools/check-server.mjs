@@ -143,6 +143,23 @@ await until(() => x1.v.phase === 'preflop' && x2.v.phase === 'preflop', '시간 
 assert.equal(own(x2).length, 2); assert.ok(x1.v.turn);
 for (const x of [x1, x2]) x.send({ t: 'leave' });
 step('파인애플: 한 장 버리기, 시간 초과 자동 버리기');
+// 봇 연습: 앉으면 바로 시작하고, 봇이 스스로 두고, 사람이 나가면 멈춘다
+const bk = guest();
+assert.match((await call('/api/rooms', { coin: false, bots: 9, stack: 5000, blinds: '25/50', turnSec: 60, guest: bk, name: '나' })).error, /봇/);
+const br = await call('/api/rooms', { coin: false, bots: 3, stack: 5000, blinds: '25/50', turnSec: 60, guest: bk, name: '나' });
+const y = sit(br.code, { guest: bk, name: '나' });
+await until(() => y.v?.phase === 'preflop', '봇 방 자동 시작');
+assert.equal(y.v.players.length, 4); assert.equal(y.v.host, y.v.me);
+for (let end = Date.now() + 45000, acted = -1; y.v.handNo < 2 || y.v.phase === 'showdown';) {
+  if (Date.now() > end) throw new Error('시간 초과: 봇과 한 판');
+  assert.ok(y.v.phase === 'showdown' || y.v.players.every((p) => p.id === y.v.me || !y.v.turn || p.cards.every((c) => c === null)), '봇의 패도 숨긴다');
+  if (y.v.legal && y.v.turnId !== acted) { acted = y.v.turnId; y.send({ t: 'act', type: y.v.legal.call ? 'call' : 'check', turnId: acted }); }
+  await sleep(50);
+}
+assert.equal(y.v.players.reduce((n, p) => n + p.stack + p.total - p.buyin, 0), 0, '칩 보존');
+y.send({ t: 'leave' }); await until(() => y.end === 'left', '봇 방 나가기');
+step('봇 연습: 자동 시작, 봇 행동, 다음 판, 패 숨김');
+
 // 방 코드: 숫자 4자리, 겹치지 않음, 없는 방을 마구 찾으면 막힘
 const codes = await Promise.all(Array.from({ length: 12 }, () => call('/api/rooms', { coin: false, stack: 2000, blinds: '10/20', turnSec: 20, guest: guest(), name: '갑' })));
 assert.ok(codes.every((r) => /^\d{4}$/.test(r.code))); assert.equal(new Set(codes.map((r) => r.code)).size, 12);
